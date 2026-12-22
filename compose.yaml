@@ -1,0 +1,34 @@
+# Игра на своём домене с HTTPS. Рядом нужен .env с MANDARIN_DOMAIN и MANDARIN_PASSWORD.
+name: mandarin
+services:
+  app:
+    build: .
+    image: mandarin
+    restart: unless-stopped
+    environment:
+      MANDARIN_DOMAIN: ${MANDARIN_DOMAIN:?Укажите домен в файле .env}
+      MANDARIN_PASSWORD: ${MANDARIN_PASSWORD:?Укажите пароль в файле .env}
+      # Порт 8000 наружу не открыт, к игре обращается только proxy.
+      FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - save:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    command: caddy reverse-proxy --from ${MANDARIN_DOMAIN} --to app:8000
+    ports: ["80:80", "443:443"]
+    volumes:
+      - certificates:/data
+
+volumes:
+  save:
+  certificates:

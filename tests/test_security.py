@@ -1,4 +1,5 @@
-"""Граница локального API: чужие сайты, размер запроса, подмена полей и файлы сервера."""
+"""Граница API: чужие сайты, размер запроса, подмена полей, файлы сервера, домен и пароль."""
+import base64
 from pathlib import Path
 import tempfile
 import unittest
@@ -87,6 +88,47 @@ class LocalBoundary(unittest.TestCase):
         found = self.api.get("/api/ledger", params={"q": "' OR 1=1--"})
         self.assertEqual(found.json()["totals"]["n"], 0)
         self.refused(self.api.get("/api/ledger", params={"kind": "sale') OR 1=1--"}), 422)
+
+
+class PublicServer(unittest.TestCase):
+    DOMAIN, PASSWORD = "shop.example", "мандарин-и-ещё-слова"
+
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "public.sqlite3"
+        self.api = self.enterContext(TestClient(create_app(self.path, self.DOMAIN, self.PASSWORD),
+                                                base_url="https://" + self.DOMAIN))
+
+    def basic(self, password, scheme="Basic"):
+        return {"authorization": scheme + " " + base64.b64encode(f"гость:{password}".encode()).decode()}
+
+    def test_password_covers_everything_except_health(self):
+        for url in ("/", "/web/main.js", "/api/state", "/api/ledger", "/openapi.json", "/health/", "//health"):
+            with self.subTest(url=url):
+                response = self.api.get("https://" + self.DOMAIN + url, follow_redirects=False)
+                self.assertEqual(response.status_code, 401)
+                self.assertIn("Basic", response.headers["www-authenticate"])
+        self.assertEqual(self.api.get("/health").json(), {"ok": True})
+
+    def test_wrong_credentials_are_refused(self):
+        for headers in (self.basic(""), self.basic(self.PASSWORD + "1"), self.basic(self.PASSWORD, "Bearer"),
+                        {"authorization": "Basic"}, {"authorization": "Basic !!!"}, {"authorization": "Basic 0Y8="}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.api.get("/api/state", headers=headers).status_code, 401)
+
+    def test_player_with_password_sells_only_from_own_page(self):
+        login = self.basic(self.PASSWORD)
+        def sell(revision, origin):
+            return self.api.post("/api/sell", json={"store": 1, "revision": revision},
+                                 headers=login | {"origin": origin}).status_code
+        self.assertEqual(self.api.get("/", headers=login).status_code, 200)
+        self.assertEqual(sell(0, "https://shop.example"), 200)
+        self.assertEqual(sell(1, "https://evil.example"), 403)
+        self.assertEqual(self.api.get("/api/state", headers=login | {"host": "evil.example"}).status_code, 400)
+
+    def test_domain_requires_a_long_password(self):
+        for domain, password in ((self.DOMAIN, ""), (self.DOMAIN, "short"), ("", "short")):
+            with self.subTest(domain=domain, password=password), self.assertRaises(RuntimeError):
+                create_app(self.path, domain, password)
 
 
 if __name__ == "__main__":

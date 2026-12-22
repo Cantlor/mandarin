@@ -1,0 +1,8 @@
+# В образ попадает только перечисленное: ни партии, ни .env, ни истории Git.
+*
+!requirements.txt
+!app.py
+!game.py
+!reports.py
+!schema.sql
+!web

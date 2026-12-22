@@ -1,5 +1,8 @@
-"""Локальный однопользовательский сервер. Запуск через python app.py."""
+"""Однопользовательский сервер. Запуск через python app.py, на своём домене — через compose.yaml."""
+import base64
+import binascii
 from contextlib import asynccontextmanager
+import hmac
 import os
 import sqlite3
 from pathlib import Path
@@ -19,6 +22,7 @@ from reports import audit, overview, report, snapshot
 ROOT = Path(__file__).resolve().parent
 # Самая длинная команда, заказ на 20 товаров, занимает меньше килобайта.
 MAX_BODY = 16 * 1024
+MIN_PASSWORD = 12
 
 
 class Action(BaseModel):
@@ -68,6 +72,16 @@ def automation_note(game, before):
     return note
 
 
+def authorized(request, password):
+    """HTTP Basic: имя пользователя любое, сравнение пароля не зависит от места ошибки."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    try:
+        given = base64.b64decode(token.strip(), validate=True).partition(b":")[2]
+    except (binascii.Error, ValueError):
+        return False
+    return scheme.lower() == "basic" and hmac.compare_digest(given, password.encode())
+
+
 def refusal(request):
     """Почему команду нельзя принять. Проверяем заголовки до чтения тела."""
     headers = request.headers
@@ -85,18 +99,27 @@ def refusal(request):
     return None
 
 
-def create_app(path):
+def create_app(path, domain="", password=""):
+    """Без domain игра открывается только на своём компьютере. С доменом обязателен пароль."""
+    if (domain or password) and len(password) < MIN_PASSWORD:
+        raise RuntimeError(f"Задайте MANDARIN_PASSWORD не короче {MIN_PASSWORD} символов.")
+
     @asynccontextmanager
     async def lifespan(_):
         initialize(path)
         yield
 
     api = FastAPI(title="Мандарин", version="1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
-    api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", *filter(None, [domain])])
 
     @api.middleware("http")
     async def local_requests(request: Request, call_next):
-        response = refusal(request) if request.method == "POST" else None
+        response = None
+        if password and request.url.path != "/health" and not authorized(request, password):
+            response = JSONResponse({"detail": "Введите пароль игры."}, 401,
+                                    {"WWW-Authenticate": 'Basic realm="Mandarin", charset="UTF-8"'})
+        elif request.method == "POST":
+            response = refusal(request)
         if response is None:
             response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
@@ -124,6 +147,13 @@ def create_app(path):
     @api.exception_handler(RequestValidationError)
     async def invalid(_, exc):
         return JSONResponse({"detail": "Проверьте поля формы и допустимый диапазон."}, 422)
+
+    @api.get("/health", include_in_schema=False)
+    def health():
+        """Для проверки контейнера. Доступен без пароля, данных партии не раскрывает."""
+        with transaction(path) as db:
+            Game(db)
+        return {"ok": True}
 
     @api.get("/api/state")
     def state(store: int = Query(1, ge=1, le=2)):
@@ -255,7 +285,8 @@ def create_app(path):
     return api
 
 
-app = create_app(os.environ.get("MANDARIN_DB", str(ROOT / "mandarin.sqlite3")))
+app = create_app(os.environ.get("MANDARIN_DB", str(ROOT / "mandarin.sqlite3")),
+                 os.environ.get("MANDARIN_DOMAIN", ""), os.environ.get("MANDARIN_PASSWORD", ""))
 
 if __name__ == "__main__":
     import uvicorn
