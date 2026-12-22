@@ -1,7 +1,8 @@
 """Чтение журнала и независимая сверка с текущим состоянием."""
 from collections import defaultdict
 
-from game import ALPHA, INITIAL, STEPS, TAX, RuleError, rent, rub, tax
+from forecast import HOLD, WINDOW
+from game import STEPS, TAX, RuleError, rent, rub, tax
 
 TITLES = {
     "sale": "Продажа", "buy": "Заказ", "auto": "Автозаказ", "delivery": "Поставка", "blocked": "Отказ в закупке",
@@ -18,7 +19,7 @@ GROUPS = {
     "money": ("seed", "transfer_in", "transfer_out", "draw", "grow"),
 }
 # Меняется вместе с полями, на которые рассчитан интерфейс.
-BUILD = 3
+BUILD = 4
 ENTRIES = """SELECT l.*, p.title FROM ledger l LEFT JOIN products p USING(sku)"""
 SUMS = """COUNT(*) n,
     COALESCE(SUM(CASE WHEN kind='sale' THEN amount ELSE 0 END),0) revenue,
@@ -49,7 +50,7 @@ def snapshot(game, sid):
     return dict(
         build=BUILD, revision=game.revision, day=game.day, level=game.level, store=current, stores=shops,
         rent=rent(game.level), next_rent=rent(game.level + 1), tax_rate=TAX,
-        growth=STEPS.get(game.level), stock=products, alpha=ALPHA, initial=INITIAL,
+        growth=STEPS.get(game.level), stock=products, plan=game.tomorrow(sid), hold=HOLD, window=WINDOW,
         order=game.next_order(sid), titles=TITLES,
         portraits=[r["avatar"] for r in game.rows(
             "SELECT avatar FROM queue WHERE store=? ORDER BY ticket LIMIT 4", sid
@@ -81,56 +82,87 @@ def report(game, sid, start, end, kind, search, page):
     return dict(rows=entries, totals=result, pages=pages, page=page, revision=game.revision)
 
 
+# Прибыль, которую принёс бы ушедший: наценка минус налог с его чека. Аренда от него не зависит.
+MARGIN = f"(units*(unit_price-p.cost) - (units*unit_price*{TAX}+50)/100)"
+# Ушедшие без покупки. lost — не хватило товара, passed — товар был, но покупателя пропустили.
 TURNOVER = """COUNT(*) FILTER (WHERE kind='sale') receipts,
     COALESCE(SUM(units) FILTER (WHERE kind='sale'),0) sold,
     COALESCE(SUM(units) FILTER (WHERE kind IN ('buy','auto')),0) bought,
     COALESCE(SUM(units) FILTER (WHERE kind='delivery'),0) delivered,
-    COUNT(*) FILTER (WHERE kind='miss') lost,
-    COALESCE(SUM(units) FILTER (WHERE kind='miss'),0) lost_units,
-    COALESCE(SUM(units*unit_price) FILTER (WHERE kind='miss'),0) lost_amount,
-    COUNT(*) FILTER (WHERE kind='skip') skipped"""
+    COUNT(*) FILTER (WHERE {short}) lost,
+    COALESCE(SUM(units) FILTER (WHERE {short}),0) lost_units,
+    COALESCE(SUM(units*unit_price) FILTER (WHERE {short}),0) lost_amount,
+    COALESCE(SUM({margin}) FILTER (WHERE {short}),0) lost_profit,
+    COUNT(*) FILTER (WHERE {passed}) passed,
+    COALESCE(SUM(units) FILTER (WHERE {passed}),0) passed_units,
+    COALESCE(SUM(units*unit_price) FILTER (WHERE {passed}),0) passed_amount,
+    COALESCE(SUM({margin}) FILTER (WHERE {passed}),0) passed_profit""".format(
+    # Пропуск при пустой полке — тоже нехватка товара. Иначе игрок отпустил покупателя сам.
+    margin=MARGIN, short="(kind='miss' OR kind='skip' AND stock_after<units)", passed="(kind='skip' AND stock_after>=units)")
+JOURNAL = "FROM ledger l LEFT JOIN products p USING(sku)"
 
 
 def overview(game, sid, start, end):
     """Управленческий отчёт за дни start–end по одной точке или по всей сети."""
     if end < start or end > game.day:
         raise RuleError(f"Выберите дни от 1 до {game.day}.")
-    shops = game.rows("SELECT id,name,cash,debt,auto FROM stores WHERE ? IN (0,id) ORDER BY id", sid)
+    shops = game.rows("SELECT id,name,cash,debt,auto,opened FROM stores WHERE ? IN (0,id) ORDER BY id", sid)
     where, args = "WHERE l.day BETWEEN ? AND ? AND ? IN (0,l.store)", (start, end, sid)
     fields = f"{SUMS}, {TURNOVER}"
     total = game.one(f"""SELECT {fields},
         COALESCE(SUM(amount) FILTER (WHERE kind='seed'),0) capital,
         COALESCE(SUM(amount) FILTER (WHERE kind IN ('transfer_in','transfer_out')),0) transfers
-        FROM ledger l {where}""", *args)
+        {JOURNAL} {where}""", *args)
     opening = game.one("SELECT COALESCE(SUM(amount),0) n FROM ledger l WHERE l.day<? AND ? IN (0,l.store)",
                        start, sid)["n"]
     total.update(opening=opening, closing=opening + total["net"])
 
-    products = game.rows("""SELECT p.sku,p.title,p.cost,p.price,SUM(s.qty) qty,SUM(s.forecast) forecast,
-                            (SELECT COALESCE(SUM(o.units),0) FROM orders o WHERE o.sku=p.sku AND ? IN (0,o.store)) coming
-                            FROM stock s JOIN products p USING(sku) WHERE ? IN (0,s.store)
-                            GROUP BY p.sku ORDER BY p.rowid""", sid, sid)
+    products = {}
+    for shop in shops:
+        for p in game.stock(shop["id"]):
+            row = products.setdefault(p["sku"], dict(sku=p["sku"], title=p["title"], cost=p["cost"], price=p["price"],
+                                                     qty=0, forecast=0, coming=0))
+            for key in ("qty", "forecast", "coming"):
+                row[key] = round(row[key] + p[key], 2)
+    products = list(products.values())
     by_sku = {r["sku"]: r for r in game.rows(
-        f"SELECT l.sku, {fields} FROM ledger l {where} AND l.sku IS NOT NULL GROUP BY l.sku", *args)}
+        f"SELECT l.sku, {fields} {JOURNAL} {where} AND l.sku IS NOT NULL GROUP BY l.sku", *args)}
     empty = {k: 0 for k in total}
     for p in products:
         p.update({k: v for k, v in by_sku.get(p["sku"], empty).items() if k in empty})
 
-    by_day = {r["day"]: r for r in game.rows(f"SELECT l.day, {fields} FROM ledger l {where} GROUP BY l.day", *args)}
-    keys = ("revenue", "cost_of_sales", "receipts", "lost", "purchases", "fees", "rent", "tax", "dues", "profit")
+    by_day = {r["day"]: r for r in game.rows(f"SELECT l.day, {fields} {JOURNAL} {where} GROUP BY l.day", *args)}
+    keys = ("revenue", "cost_of_sales", "receipts", "lost", "passed", "lost_profit", "passed_profit", "purchases", "fees", "rent", "tax", "dues", "profit")
     days = [dict(day=d, **{k: by_day.get(d, empty)[k] for k in keys}) for d in range(start, end + 1)]
 
     by_store = {r["store"]: r for r in game.rows(
-        f"SELECT l.store, {fields} FROM ledger l {where} GROUP BY l.store", *args)}
+        f"SELECT l.store, {fields} {JOURNAL} {where} GROUP BY l.store", *args)}
     for shop in shops:
         shop.update({k: v for k, v in by_store.get(shop["id"], empty).items() if k in empty})
+        # Насколько утренний прогноз расходился со спросом за день, в среднем по товарам и дням.
+        shop["accuracy"] = game.one("""SELECT ROUND(AVG(ABS(demand-previous)),1) error, ROUND(AVG(demand),1) demand
+                                       FROM observations WHERE store=? AND day BETWEEN ? AND ?""",
+                                    shop["id"], start, end)
+        shop["plan"] = game.tomorrow(shop["id"])
         shop["inventory_cost"] = game.one("""SELECT COALESCE(SUM(s.qty*p.cost),0) n FROM stock s
                                              JOIN products p USING(sku) WHERE s.store=?""", shop["id"])["n"]
         shop["coming_cost"] = transit_cost(game, shop["id"])
-    return dict(store=sid, start=start, end=end, day=game.day, revision=game.revision, totals=total,
+    # Для графиков: вклад каждой точки в товар и прибыль точек по дням.
+    mix = game.rows(f"""SELECT l.store, l.sku, {fields} {JOURNAL} {where} AND l.sku IS NOT NULL
+                        GROUP BY l.store, l.sku""", *args)
+    keep = ("store", "sku", "profit", "revenue", "sold", "lost_profit", "passed_profit")
+    mix = [{k: row[k] for k in keep} for row in mix]
+    trend = game.rows(f"""SELECT l.store, l.day, SUM(l.profit) profit {JOURNAL} {where}
+                          GROUP BY l.store, l.day ORDER BY l.day, l.store""", *args)
+    gone = game.rows(f"""SELECT l.id, l.day, l.store, l.sku, p.title, l.note buyer, l.units, l.stock_after,
+                                {MARGIN} profit,
+                                l.kind='miss' OR l.stock_after<l.units short
+                         {JOURNAL} {where} AND l.kind IN ('miss','skip') ORDER BY l.id DESC LIMIT 12""", *args)
+    return dict(gone=gone, mix=mix, trend=trend, store=sid, start=start, end=end, day=game.day, revision=game.revision, totals=total,
                 products=products, days=days, stores=shops,
                 inventory_cost=sum(s["inventory_cost"] for s in shops),
-                coming_cost=sum(s["coming_cost"] for s in shops), debt=sum(s["debt"] for s in shops), advice=advice(game, sid, total, products))
+                coming_cost=sum(s["coming_cost"] for s in shops), debt=sum(s["debt"] for s in shops),
+                advice=advice(game, sid, total, products))
 
 
 def transit_cost(game, sid):
@@ -151,8 +183,11 @@ def advice(game, sid, total, products):
     lost = max(products, key=lambda p: p["lost_amount"])
     if lost["lost_amount"]:
         notes.append(dict(tone="bad", action="supply", text=(
-            f"Не хватило товара на {rub(total['lost_amount'])} продаж. "
+            f"Из-за нехватки товара упущено {rub(total['lost_profit'])} прибыли. "
             f"Больше всего недосчитались: {lost['title'].casefold()}, {lost['lost_units']} кг.")))
+    if total["passed_amount"]:
+        notes.append(dict(tone="bad", action="", text=(
+            f"Вы пропустили покупателей, хотя товар был: {total['passed']}. Это ещё {rub(total['passed_profit'])} прибыли.")))
     for shop in game.rows("""SELECT s.name, s.auto,
                              EXISTS(SELECT 1 FROM orders o WHERE o.store=s.id) coming, group_concat(lower_title, ', ') empty FROM stores s
                              LEFT JOIN (SELECT k.store, fold(p.title) lower_title FROM stock k JOIN products p USING(sku)

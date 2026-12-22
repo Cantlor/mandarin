@@ -3,6 +3,7 @@
 !requirements.txt
 !app.py
 !game.py
+!forecast.py
 !reports.py
 !schema.sql
 !web

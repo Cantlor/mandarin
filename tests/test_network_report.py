@@ -47,10 +47,10 @@ class NetworkReport(unittest.TestCase):
         r = self.report(store=1)
         t = r["totals"]
         self.assertEqual((t["revenue"], t["cost_of_sales"], t["rent"], t["tax"], t["fees"], t["profit"]),
-                         (67410, 40720, 14800, 4045, 3000, 4845))
+                         (71410, 43130, 14800, 4285, 3000, 6195))
         self.assertEqual((t["opening"], t["capital"], t["purchases"], t["dues"], t["closing"]),
-                         (0, 25000, 52080, 18845, 18485))
-        self.assertEqual(r["inventory_cost"], 11360)
+                         (0, 25000, 55990, 19085, 18335))
+        self.assertEqual(r["inventory_cost"], 12860)
 
     def test_every_breakdown_adds_up(self):
         self.play(branch=True)
@@ -58,7 +58,7 @@ class NetworkReport(unittest.TestCase):
             with self.subTest(params):
                 r = self.report(**params)
                 t = r["totals"]
-                for field in ("revenue", "cost_of_sales", "receipts", "lost", "purchases"):
+                for field in ("revenue", "cost_of_sales", "receipts", "lost", "passed", "lost_profit", "passed_profit", "purchases"):
                     for part in ("products", "days", "stores"):
                         self.assertEqual(sum(x[field] for x in r[part]), t[field], (part, field))
                 for field in ("rent", "tax", "dues", "fees", "profit"):
@@ -70,6 +70,18 @@ class NetworkReport(unittest.TestCase):
         whole = self.report()
         self.assertEqual(whole["totals"]["transfers"], 0)
         self.assertEqual(whole["totals"]["closing"], sum(s["cash"] for s in self.state()["stores"]))
+
+    def test_charts_add_up_to_totals(self):
+        self.play(branch=True)
+        for params in ({}, {"store": 2}, {"start": 3, "end": 10}):
+            with self.subTest(params):
+                r = self.report(**params)
+                self.assertEqual(sum(x["profit"] for x in r["trend"]), r["totals"]["profit"])
+                for x in r["stores"]:
+                    self.assertEqual(sum(y["profit"] for y in r["trend"] if y["store"] == x["id"]), x["profit"])
+                for p in r["products"]:
+                    for key in ("profit", "revenue", "sold", "lost_profit", "passed_profit"):
+                        self.assertEqual(sum(x[key] for x in r["mix"] if x["sku"] == p["sku"]), p[key], (p["sku"], key))
 
     def test_periods_join_without_gap(self):
         self.play(branch=False)
@@ -84,7 +96,7 @@ class NetworkReport(unittest.TestCase):
         self.act("advance", days=5)
         r = self.report()
         self.assertGreater(r["totals"]["lost_amount"], 0)
-        self.assertIn("Не хватило товара на", r["advice"][0]["text"])
+        self.assertIn("Из-за нехватки товара упущено", r["advice"][0]["text"])
         self.assertTrue(any("Автозаказ там выключен" in x["text"] for x in r["advice"]))
 
     def test_order_is_whole_or_nothing(self):

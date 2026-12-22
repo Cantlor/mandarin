@@ -1,10 +1,11 @@
 """Одна команда меняет состояние и пишет журнал в одной транзакции."""
 from contextlib import closing, contextmanager
 import logging
-from math import ceil
 from pathlib import Path
 import random
 import sqlite3
+
+import forecast as science
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 NAMES = ("Соня", "Лёша", "Мила", "Тимур", "Даша", "Илья", "Вера", "Саша")
@@ -13,8 +14,6 @@ STEPS = {
     2: dict(goal=40, fee=3000, capital=11000, title="Открыть филиал"),
 }
 CAPITAL = 25000
-INITIAL = 6
-ALPHA = 0.4
 # Аренда: ставка за м² в месяц, 30 дней. Налог: УСН «Доходы».
 METER = 4000
 TAX = 6
@@ -93,11 +92,16 @@ def initialize(path):
             Game(db).open_store(1)
 
 
-def limits(store, forecast):
-    # Заказ едет до утра. Держим запас минимум на день, пополняем минимум на полтора.
-    low = max(store["low"], ceil(forecast))
-    target = max(store["target"], ceil(1.5 * forecast))
-    return low, max(target, low + 1)
+def visitors(level):
+    """Сколько покупателей приходит в одну точку за день."""
+    return 12 if level == 1 else 24
+
+
+def limits(store, goal):
+    # Привозят каждое утро и без платы за рейс, поэтому выгодно добирать до цели каждый вечер.
+    # Порог и цель игрока — нижние границы.
+    low = max(store["low"], goal - 1)
+    return low, max(store["target"], goal, low + 1)
 
 
 def check_rule(low, target):
@@ -106,23 +110,24 @@ def check_rule(low, target):
 
 
 def plan_orders(products, cash, reserve=0):
-    """Решает, какие партии заказать. Касса общая, позиции идут в порядке каталога.
+    """Решает, сколько заказать на завтра. reserve — деньги на вечерние аренду и налог.
 
-    Товар в пути считаем вместе с остатком. reserve — деньги на вечерние аренду и налог.
-    Чистая функция. По ней строится предварительный расчёт и проводится автозаказ.
+    Считаем от остатка, который ждём к вечеру, вместе с товаром в пути. Если денег на всё не хватает,
+    делим их по ожидаемой прибыли на рубль. Чистая функция: по ней строится предварительный расчёт,
+    заполняется заказ поставщику и проводится автозаказ.
     """
-    plan = []
+    wishes = []
     for p in products:
-        have = p["qty"] + p["coming"]
-        units = p["target"] - have if have <= p["low"] else 0
-        total = units * p["cost"]
-        missing = max(0, total - max(0, cash - reserve))
-        status = "enough" if not units else "blocked" if missing else "buy"
-        if status == "buy":
-            cash -= total
-        plan.append(dict(sku=p["sku"], title=p["title"], qty=p["qty"], coming=p["coming"], low=p["low"],
-                         target=p["target"], cost=p["cost"], units=units, total=total,
-                         status=status, missing=missing, cash_after=cash))
+        have = p["evening"] + p["coming"]
+        wishes.append(dict(p, have=have, want=p["target"] - have if have <= p["low"] else 0))
+    plan = []
+    for p, units in zip(wishes, science.share_out(wishes, max(0, cash - reserve), TAX)):
+        want, total = p["want"], units * p["cost"]
+        cash -= total
+        status = "enough" if not want else "buy" if units == want else "part" if units else "blocked"
+        plan.append(dict({k: p[k] for k in ("sku", "title", "qty", "evening", "coming", "low", "target", "cost")},
+                         want=want, units=units, short=want - units, total=total, status=status,
+                         missing=(want - units) * p["cost"], cash_after=cash))
     return plan
 
 
@@ -145,14 +150,30 @@ class Game:
         return self.one("SELECT * FROM stores WHERE id=?", sid)
 
     def stock(self, sid, rule=None):
-        rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples, s.first_offered,
+        rows = self.rows("""SELECT p.*, s.qty, s.samples, s.first_offered,
                                     (SELECT COALESCE(SUM(units),0) FROM orders o
                                      WHERE o.store=s.store AND o.sku=s.sku) coming
                              FROM stock s JOIN products p USING(sku)
                              WHERE s.store=? ORDER BY p.rowid""", sid)
         rule = rule or self.store(sid)
+        customers = visitors(self.level)
+        days = {r["day"]: r["n"] for r in self.rows(
+            """SELECT day, COUNT(*) n FROM ledger WHERE store=? AND day>=? AND kind IN ('sale','skip','miss')
+               GROUP BY day""", sid, self.day - science.WINDOW)}
+        waiting = self.one("SELECT COUNT(*) n FROM queue WHERE store=?", sid)["n"]
         for p in rows:
-            p["low"], p["target"] = limits(rule, p["forecast"])
+            # Дни с другим числом покупателей приводим к завтрашнему: спрос на одного × сколько придёт.
+            past = [r["demand"] * customers / days.get(r["day"], customers) for r in self.rows(
+                """SELECT day, demand FROM observations WHERE store=? AND sku=? AND day>=?
+                   ORDER BY day DESC LIMIT ?""", sid, p["sku"], self.day - science.WINDOW, p["samples"])][::-1]
+            p["initial"] = round(science.first_guess(customers, p["pack"], len(rows)), 2)
+            p.update(science.predict(past, p["initial"], p["pack"]))
+            p["service"] = round(science.service(p["cost"], p["price"], TAX), 4)
+            p["goal"] = science.goal(p["forecast"], p["sigma"], p["service"])
+            # Сегодняшняя очередь ещё не разошлась. Ждём от неё среднюю долю дневного спроса.
+            rest = p["forecast"] * waiting / customers if p["first_offered"] <= self.day else 0
+            p["evening"] = max(0, round(p["qty"] - rest))
+            p["low"], p["target"] = limits(rule, p["goal"])
         return rows
 
     def post(self, sid, kind, amount, note, *, sku=None, units=0, unit_price=0,
@@ -200,16 +221,16 @@ class Game:
     def unlock(self, sid, *, tomorrow=False):
         # Расширение добавляет полки сразу, покупателей новых товаров — со следующего дня.
         first_day = self.day + int(tomorrow)
-        self.db.execute("""INSERT OR IGNORE INTO stock(store,sku,forecast,first_offered)
-                           SELECT ?,sku,?,? FROM products WHERE tier<=?""",
-                        (sid, INITIAL, first_day, self.level))
+        self.db.execute("""INSERT OR IGNORE INTO stock(store,sku,first_offered)
+                           SELECT ?,sku,? FROM products WHERE tier<=?""",
+                        (sid, first_day, self.level))
 
     def new_queue(self, sid):
         rng = random.Random(811 * self.day + 37 * sid)
         products = self.stock(sid)
         weights = [p["weight"] for p in products]
         portraits = []
-        for j in range(12 if self.level == 1 else 24):
+        for j in range(visitors(self.level)):
             avatar, product = rng.randrange(len(NAMES)), rng.choices(products, weights)[0]
             sku, qty = product["sku"], rng.randint(1, product["pack"])
             if (sid, self.day, j) == (1, 1, 0):
@@ -247,15 +268,16 @@ class Game:
             return
         reserve = 0 if evening else self.dues(sid)["total"]
         for order in plan_orders(self.stock(sid, store), store["cash"], reserve):
-            if not order["units"]:
+            if not order["want"]:
                 continue
             coming = f" и {order['coming']} в пути" if order["coming"] else ""
-            reason = f"Остаток {order['qty']}{coming}, порог {order['low']}. Цель {order['target']} кг."
-            if order["status"] == "buy":
+            tonight = f", к вечеру около {order['evening']}" if order["evening"] != order["qty"] else ""
+            reason = f"Остаток {order['qty']}{tonight}{coming}. Цель на утро {order['target']} кг."
+            if order["units"]:
                 self.buy(sid, order["sku"], order["units"], note=reason, kind="auto")
-            else:
-                self.post(sid, "blocked", 0, f"{reason} Не хватило денег на партию за {rub(order['total'])}",
-                          sku=order["sku"], units=order["units"], unit_price=order["cost"])
+            if order["short"]:
+                self.post(sid, "blocked", 0, f"{reason} Не хватило {rub(order['missing'])}",
+                          sku=order["sku"], units=order["short"], unit_price=order["cost"])
 
     def dues(self, sid):
         """Сколько точка должна заплатить сегодня вечером."""
@@ -292,15 +314,31 @@ class Game:
         lines = plan_orders(self.stock(sid, dict(low=low, target=target)), cash, reserve)
         if not enabled:
             for line in lines:
-                line.update(status="off", units=0, total=0, missing=0, cash_after=cash)
+                line.update(status="off", want=0, units=0, short=0, total=0, missing=0, cash_after=cash)
         after = lines[-1]["cash_after"]
         others = []
         for store in self.rows("SELECT id,name FROM stores WHERE id<>?", sid) if everywhere else ():
             plan = self.preview_rule(store["id"], enabled, low, target)
             others.append(dict(name=store["name"], total=plan["total"], cash_after=plan["cash_after"],
-                               blocked=sum(p["status"] == "blocked" for p in plan["lines"])))
+                               blocked=sum(p["short"] > 0 for p in plan["lines"])))
         return dict(others=others, revision=self.revision, day=self.day, enabled=enabled, lines=lines,
                     cash=cash, reserve=reserve, total=cash - after, cash_after=after)
+
+    def tomorrow(self, sid):
+        """План на завтра. lines — что можно оплатить сейчас, остальное — ожидание к вечеру после продаж."""
+        products, cash, reserve = self.stock(sid), self.store(sid)["cash"], self.dues(sid)["total"]
+        lines = plan_orders(products, cash, reserve)
+        income = round(sum((p["qty"] - p["evening"]) * p["price"] for p in products))
+        evening = plan_orders(products, cash + income, reserve + tax(income))
+        kilos = revenue = gross = 0
+        for p, line in zip(products, evening):
+            sold = science.expected_sales(p["forecast"], p["sigma"], p["evening"] + p["coming"] + line["units"])
+            kilos, revenue, gross = kilos + sold, revenue + sold * p["price"], gross + sold * (p["price"] - p["cost"])
+        fee = rent(self.level)
+        return dict(lines=lines, short=sum(x["missing"] for x in lines), customers=visitors(self.level), rent=fee,
+                    total=sum(x["total"] for x in evening), units=sum(x["units"] for x in evening),
+                    missing=sum(x["missing"] for x in evening), demand=round(sum(p["forecast"] for p in products), 1),
+                    sales=round(kilos, 1), revenue=round(revenue), profit=round(gross - revenue * TAX / 100 - fee))
 
     def next_order(self, sid):
         row = self.db.execute("""SELECT q.*, p.title, p.price, p.cost, s.qty available
@@ -329,16 +367,20 @@ class Game:
                             FROM ledger WHERE day=? AND store=? AND kind IN ('sale','skip','miss')
                             GROUP BY sku""", self.day, sid)
         totals = {r["sku"]: r for r in rows}
+        today = sum(1 for _ in self.rows("""SELECT 1 FROM ledger WHERE day=? AND store=?
+                                            AND kind IN ('sale','skip','miss')""", self.day, sid))
         for p in self.stock(sid):
             if self.day < p["first_offered"]:
                 continue
             r = totals.get(p["sku"], {"demand": 0, "sold": 0})
-            prediction = round((1 - ALPHA) * p["forecast"] + ALPHA * r["demand"], 2)
-            prediction = max(1, min(60, prediction))
-            self.db.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?)",
-                            (sid, p["sku"], self.day, r["demand"], r["sold"], p["forecast"], prediction))
-            self.db.execute("""UPDATE stock SET forecast=?,samples=samples+1
-                               WHERE store=? AND sku=?""", (prediction, sid, p["sku"]))
+            expected = round(p["forecast"] * today / visitors(self.level), 2)
+            self.db.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,0)",
+                            (sid, p["sku"], self.day, r["demand"], r["sold"], expected))
+            self.db.execute("UPDATE stock SET samples=samples+1 WHERE store=? AND sku=?", (sid, p["sku"]))
+        for p in self.stock(sid):
+            self.db.execute("UPDATE stock SET forecast=? WHERE store=? AND sku=?", (p["forecast"], sid, p["sku"]))
+            self.db.execute("UPDATE observations SET forecast=? WHERE store=? AND sku=? AND day=?",
+                            (p["forecast"], sid, p["sku"], self.day))
 
     def advance(self, days):
         """Закрывает дни подряд. Останавливается раньше, если дальше точка только копила бы убытки."""
@@ -441,5 +483,7 @@ class Game:
         self.replenish(sid)
 
     def reset_forecast(self, sid):
-        self.db.execute("UPDATE stock SET forecast=?,samples=0 WHERE store=?", (INITIAL, sid))
-        self.post(sid, "reset", 0, f"Прогноз снова {INITIAL} кг для каждого товара")
+        self.db.execute("UPDATE stock SET samples=0 WHERE store=?", (sid,))
+        for p in self.stock(sid):
+            self.db.execute("UPDATE stock SET forecast=? WHERE store=? AND sku=?", (p["forecast"], sid, p["sku"]))
+        self.post(sid, "reset", 0, "Прогноз снова стартовый. Накопленные наблюдения не учитываем")

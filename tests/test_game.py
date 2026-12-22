@@ -101,15 +101,17 @@ class Market(unittest.TestCase):
         self.assertEqual((s["store"]["wallet"], s["store"]["available"]), (329, 0))
         self.assertEqual(self.audit()["profit"], 1330)
 
-    def test_auto_shortfall_and_complete_lots(self):
-        cash = self.act("buy", sku="grape", qty=20)["store"]["cash"]
+    def test_auto_shortfall(self):
+        cash = self.act("buy", sku="grape", qty=98)["store"]["cash"]
+        self.assertEqual(cash, 1040)
         s = self.act("auto", enabled=True, low=26, target=200)
-        self.assertEqual(s["store"]["cash"], cash)
-        self.assertTrue(all(r["kind"] == "blocked" and r["amount"] == 0 for r in s["recent"][:4]))
-        s = self.act("auto", enabled=True, low=8, target=11)
-        self.assertEqual(s["store"]["cash"], cash - 190*5)
-        self.assertEqual((s["recent"][0]["kind"], s["recent"][0]["stock_after"]), ("auto", 6))
-        self.assertEqual(s["stock"][2]["coming"], 5)
+        # Винограда с учётом пути 100 кг, он выше порога. После 800 ₽ на аренду остаётся 240 ₽: один-два килограмма, остальное записано отказом.
+        spent = cash - s["store"]["cash"]
+        self.assertTrue(150 < spent <= 240, spent)
+        refused = self.client.get("/api/ledger?kind=blocked").json()["rows"]
+        self.assertEqual({r["amount"] for r in refused}, {0})
+        self.assertEqual(sum(p["coming"] for p in s["stock"]) - 98 + sum(r["units"] for r in refused),
+                         sum(200 - x for x in (6, 8, 2)))
         self.audit()
 
     def test_forecast_includes_skips_and_alters_order(self):
@@ -121,12 +123,13 @@ class Market(unittest.TestCase):
         for p in s["stock"]:
             h = p["history"][0]
             self.assertEqual(h["sold"], 0)
-            new = round(0.6 * 6 + 0.4 * h["demand"], 2)
-            self.assertEqual(p["forecast"], new)
-        self.assertTrue(any(p["target"] > 9 for p in s["stock"]))
+            # Стартовая оценка 12 × (pack + 1) / 2 / 4 весит как один день, поэтому берём среднее двух чисел.
+            start = 12 * (p["pack"] + 1) / 2 / 4
+            self.assertEqual(p["forecast"], max(1, round((start + h["demand"]) / 2, 2)))
+            self.assertGreater(p["target"], p["forecast"])
         saved = self.act("adaptation/reset")
-        self.assertTrue(all((p["forecast"], p["target"], p["samples"]) == (6, 9, 0)
-                            for p in saved["stock"]))
+        self.assertEqual([(p["forecast"], p["target"], p["samples"]) for p in saved["stock"]],
+                         [(6, 12, 0), (6, 12, 0), (4.5, 9, 0), (4.5, 9, 0)])
         self.assertEqual(saved["store"], s["store"])
         self.assertEqual(saved["stock"][0]["history"], s["stock"][0]["history"])
         self.assertEqual(saved["recent"][1:], s["recent"][:4])
@@ -207,11 +210,11 @@ class Market(unittest.TestCase):
         day9 = self.act("advance", days=7)
         self.assertEqual(day9["day"], 9)
         total = self.audit()
-        self.assertEqual((total["n"], total["revenue"], total["net"]), (259, 67410, 18485))
+        self.assertEqual((total["n"], total["revenue"], total["net"]), (281, 71410, 18335))
         orange = day9["stock"][0]
-        self.assertEqual((orange["forecast"], orange["low"], orange["target"]), (13.49, 14, 21))
+        self.assertEqual((orange["forecast"], orange["low"], orange["target"]), (14.33, 22, 23))
         self.act("grow")
-        self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (4485, 2060))
+        self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (4335, 2060))
 
     def test_same_queue_after_forecast_reset(self):
         """Меняется размер автопоставки, а спрос и прежние проводки остаются теми же."""
@@ -254,9 +257,9 @@ class Market(unittest.TestCase):
         same_orders, reset_lots = day_nine(other)
         self.assertEqual(orders, same_orders)
         self.assertEqual([qty for _, sku, qty in orders if sku == "orange"], [3, 1, 3, 1, 3, 2])
-        # Осталось 8 кг из 21. Прогноз 13,29: порог 14, цель 20. После сброса 8,8: порог 9, цель 14.
-        self.assertEqual((learned_lots, reset_lots), ([12], [6]))
-        print("Day 9, same queue: 12 kg of mandarins with forecast, 6 after reset.")
+# Осталось 10 кг из 23. С историей (129 + 13) / 10 = 14,2, цель 22. После сброса (8 + 13) / 2 = 10,5, цель 18.
+        self.assertEqual((learned_lots, reset_lots), ([12], [8]))
+        print("Day 9, same queue: 12 kg of mandarins with forecast, 8 after reset.")
 
     def test_delivery_names_goods_brought_by_command(self):
         def delivery(route, store=1, **fields):
@@ -266,10 +269,9 @@ class Market(unittest.TestCase):
             return result.json()["delivery"]
         self.assertEqual(delivery("buy", sku="pear", qty=2), {})
         self.assertEqual(delivery("sell"), {})
-        # На 90 кг мандаринов денег хватает, остальные три партии отклонены и не приедут.
-        self.assertEqual(delivery("auto", enabled=True, low=14, target=100), {})
+        self.assertEqual(delivery("auto", enabled=True, low=1, target=2), {})
         self.act("auto", enabled=False, low=2, target=5)
-        self.assertEqual(delivery("advance", days=1), {"1": ["orange", "pear"]})
+        self.assertEqual(delivery("advance", days=1), {"1": ["orange", "apple", "pear", "grape"]})
 
     def test_delivery_on_opening_branch(self):
         self.auto()

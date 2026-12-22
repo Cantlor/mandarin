@@ -129,6 +129,45 @@ aside>.card.town{padding:0;overflow:hidden}
 .tile{padding:16px 18px}
 .tile div{font-size:13px;color:#506256}
 .tile b{display:block;font-size:26px;letter-spacing:-.9px;line-height:1.35;font-variant-numeric:proportional-nums}
+.tomorrow{padding:20px 25px;margin:20px 0}
+.tomorrow h2{display:flex;align-items:center;gap:9px}
+.tomorrow p{margin-top:10px;font-size:13px}
+.gone h3{margin:20px 22px 12px;font-size:15px}
+.reportTable.reportTable td :is(b,span)+small,.reportTable td>small.negative{display:block;margin-top:2px}
+.goneList .fruit{justify-content:flex-end}
+.dash{gap:14px;margin:14px 0}
+.chartCard{padding:19px 22px;min-width:0}
+.chartCard .lead{margin-top:12px;font-size:13px}
+.chartCard .note{font-size:12px}
+.measures{margin-top:12px;width:max-content;max-width:100%}
+.measures button{min-height:30px;padding:0 11px;font-size:12px}
+.rows{margin-top:12px}
+.hbar{position:relative;display:grid;grid-template-columns:118px minmax(0,1fr) 104px;gap:12px;align-items:center;min-height:38px;border-radius:7px;font-size:13px}
+.hbar:hover,.hbar:focus{background:#19382d0d}
+.hbar .fruit{gap:8px}
+.hbar>b{text-align:right;white-space:nowrap}
+.hbar>b small{display:block;font-weight:400}
+.track{display:flex;gap:2px;height:16px}
+.track i{min-width:2px}
+.track i:last-child{border-radius:0 4px 4px 0}
+.hbar .tip{top:100%;left:130px}
+:is(.hbar:hover,.hbar:focus) .tip{display:block}
+i.shop1,.legend .shop1:before{background:#eb6834}
+i.shop2,.legend .shop2:before{background:#4a3aa7}
+i.keySold{background:#2a78d6}
+i.keyGone,.legend .keyGone:before{background:repeating-linear-gradient(135deg,#8d9a90 0 2px,#e3e8e0 2px 5px)}
+.axis.free{position:relative;width:52px;margin-top:0;height:174px}
+.axis.free span{position:absolute;right:0;transform:translateY(-50%)}
+.plot.lines{position:relative;background:none;border:0}
+.plot hr{position:absolute;left:0;right:0;margin:0;border:0;border-top:1px solid #e6eae2}
+.plot hr.zero{border-color:#a9b5a8}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+polyline{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+polyline.shop1{stroke:#eb6834}polyline.shop2{stroke:#4a3aa7}
+.dot{position:absolute;left:50%;width:9px;height:9px;margin:-4.5px;border-radius:50%;box-shadow:0 0 0 2px var(--paper)}
+#plan .pair{align-items:flex-start}
+#plan strong{display:block;text-align:right;flex:none}
+#plan strong .negative{display:block}
 .advice{padding:18px 22px;background:#fffae9;border-color:#ebe1bd}
 .advice ul{list-style:none;margin:10px 0 0;padding:0}
 .advice li{display:flex;gap:10px;margin:8px 0;line-height:1.45}
@@ -445,3 +484,9 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
 .due .wide{margin:8px 0}
 .face>svg{margin:auto}
 @media(max-width:700px){.due{grid-column:1/-1}}
+@media(max-width:580px){
+.chartCard{padding:17px 16px}
+.measures{display:grid;grid-template-columns:1fr 1fr;width:100%}
+.hbar{grid-template-columns:104px minmax(0,1fr) 96px;gap:9px}
+.hbar .tip{left:0}
+}

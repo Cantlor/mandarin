@@ -6,7 +6,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin mandarin \
     && install -d -o mandarin -g mandarin -m 700 /data
-COPY app.py game.py reports.py schema.sql ./
+COPY app.py game.py forecast.py reports.py schema.sql ./
 COPY web ./web
 
 USER mandarin

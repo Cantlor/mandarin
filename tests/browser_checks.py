@@ -1,4 +1,4 @@
-"""Двенадцать проверок интерфейса в настоящем браузере на временных базах."""
+"""Проверки интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -348,7 +348,7 @@ def automation_starts_from_button(page, home, out):
     for store in (1, 2):
         state = page.request.get(f"{home}/api/state?store={store}").json()
         last = page.request.get(f"{home}/api/ledger?store={store}&kind=auto").json()["rows"]
-        if not state["store"]["auto"] or not last or "Цель 30" not in last[0]["note"]:
+        if not state["store"]["auto"] or not last or "Цель на утро 30 кг" not in last[0]["note"]:
             raise AssertionError(f"Автозаказ точки {store} ничего не заказал")
         if store == 1 and state["store"]["cash"] >= before:
             raise AssertionError("Заказ не списал деньги")
@@ -388,9 +388,9 @@ def order_and_day_report(page, home, out):
     expect(page.locator(".tile b").first).to_have_text(money(data["revenue"]))
     expect(page.locator(".statement").nth(1)).to_contain_text(money(data["closing"]))
     page.locator('[data-action="period:all"]').click()
-    expect(page.locator(".bar")).to_have_count(4)
-    page.locator(".bar").nth(2).focus()
-    expect(page.locator(".bar").nth(2).locator(".tip")).to_contain_text(money(data["revenue"]))
+    expect(page.locator(".daysCard .bar")).to_have_count(4)
+    page.locator(".daysCard .bar").nth(2).focus()
+    expect(page.locator(".daysCard .bar").nth(2).locator(".tip")).to_contain_text(money(data["revenue"]))
     for width in (320, 390, 768, 1280):
         page.set_viewport_size({"width": width, "height": 844})
         if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
@@ -399,6 +399,87 @@ def order_and_day_report(page, home, out):
     expect(page.locator(".transactions")).to_be_visible()
     page.locator("#kind").select_option("supply")
     expect(page.locator(".transactions tbody")).not_to_contain_text("Продажа")
+
+
+def dashboard_shows_profit(page, home, out):
+    """Дашборд: порядок товаров, вклад точек, прибыль по дням и ушедшие покупатели как в ответе сервера."""
+    prepare(page, home, NETWORK + [("skip", {}), ("advance", {"days": 2})])
+    page.locator('nav [data-action="tab:report"]').click()
+    page.locator('[data-action="period:all"]').click()
+    data = page.request.get(home + "/api/report").json()
+    money = lambda n: f"{n:,} ₽".replace(",", "\u00a0")
+    products, bars = page.locator("#productsChart"), page.locator("#productsChart .hbar")
+    expect(page.locator('[data-action="period:all"]')).to_have_attribute("aria-pressed", "true")
+
+    def ranked(pick):
+        top = max(data["products"], key=pick)
+        expect(bars.first).to_contain_text(top["title"])
+        expect(bars.first.locator("b").first).to_contain_text(money(pick(top)))
+        parts = [pick(x) for x in data["mix"] if x["sku"] == top["sku"] and pick(x)]
+        expect(bars.first.locator(".track i")).to_have_count(len(parts))
+
+    ranked(lambda p: p["profit"])
+    page.locator('[data-action="measure:missed"]').click()
+    ranked(lambda p: p["lost_profit"] + p["passed_profit"])
+    expect(page.locator('[data-action="measure:missed"]:focus')).to_have_attribute("aria-pressed", "true")
+    bars.first.focus()
+    expect(bars.first.locator(".tip")).to_be_visible()
+
+    t = data["totals"]
+    asked = t["sold"] + t["lost_units"] + t["passed_units"]
+    expect(page.locator("#demandChart .lead")).to_contain_text(f"{t['sold']} из {asked} кг")
+    points = page.locator("#trendChart .bar")
+    expect(points).to_have_count(data["day"] - 1)
+    last = {x["store"]: x["profit"] for x in data["trend"] if x["day"] == data["day"] - 1}
+    points.last.focus()
+    for value in (*last.values(), sum(last.values())):
+        expect(points.last.locator(".tip")).to_contain_text(money(value))
+    expect(points.first.locator(".tip")).to_contain_text("ещё закрыта")
+
+    gone = page.locator(".goneList tbody tr")
+    expect(gone).to_have_count(len(data["gone"]))
+    first = data["gone"][0]
+    expect(gone.first).to_contain_text(first["buyer"])
+    expect(gone.first).to_contain_text(money(first["profit"]))
+    expect(page.locator(".tile", has_text="Упущенная прибыль")).to_contain_text(money(t["lost_profit"] + t["passed_profit"]))
+    for width in (320, 390, 768, 1024, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            raise AssertionError(f"Дашборд шире экрана при {width} px")
+    page.locator('[data-action="store:2"]').click()
+    expect(products.locator(".legend")).to_have_count(0)
+    expect(products.locator(".track .shop1")).to_have_count(0)
+
+
+def forecast_fills_order(page, home, out):
+    """Заказ заполнен по прогнозу сервера, правки игрока можно вернуть, план точки открывается из отчёта."""
+    prepare(page, home, NETWORK + [("sell", {"store": 2})] * 8)
+    page.locator('nav [data-action="tab:report"]').click()
+    page.locator('[data-action="planStore:2"]').click()
+    expect(page.locator("h1")).to_contain_text("Закупки")
+    expect(page.locator('[data-action="store:2"]')).to_have_attribute("aria-pressed", "true")
+    state = page.request.get(home + "/api/state?store=2").json()
+    plan = {x["sku"]: x["units"] for x in state["plan"]["lines"]}
+    price = sum(plan[p["sku"]] * p["cost"] for p in state["stock"])
+    if not any(plan.values()):
+        raise AssertionError(f"План не готов: {state['plan']}")
+
+    def filled():
+        for sku, units in plan.items():
+            expect(page.locator(f'.orderQty[name="{sku}"]')).to_have_value(str(units))
+
+    filled()
+    for box in page.locator(".orderQty").all():
+        box.fill("0")
+    expect(page.locator("#orderTotal")).to_have_text("Ничего не выбрано")
+    page.locator('[data-action="fill"]').click()
+    filled()
+    page.locator('main [data-action="order"]').click()
+    expect(page.locator(".scene canvas")).to_be_visible()
+    after = page.request.get(home + "/api/state?store=2").json()
+    came = {p["sku"]: p["coming"] for p in after["stock"]}
+    if came != plan or after["store"]["cash"] != state["store"]["cash"] - price:
+        raise AssertionError(f"Заказано {came}, план {plan}")
 
 
 def branch_opens_tomorrow(page, home, out):
@@ -449,12 +530,15 @@ def old_server_is_named(page, home, out):
     expect(page.locator(".order")).to_be_visible()
 
 
-def run_checks(browser, out=None):
+CHECKS = (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
+          stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
+          automation_starts_from_button, order_and_day_report, dashboard_shows_profit, forecast_fills_order,
+          branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named)
+
+
+def run_checks(browser, out=None, checks=CHECKS):
     failed = []
-    for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
-                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
-                  automation_starts_from_button, order_and_day_report,
-                  branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named):
+    for check in checks:
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -466,7 +550,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 14 of 14.")
+    print(f"Browser checks passed: {len(checks)} of {len(CHECKS)}.")
 
 
 if __name__ == "__main__":
