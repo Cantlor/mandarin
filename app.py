@@ -1,6 +1,7 @@
 """Локальный однопользовательский сервер. Запуск через python app.py."""
 from contextlib import asynccontextmanager
 import os
+import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
@@ -65,6 +66,16 @@ def create_app(path):
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         )
         return response
+
+    @api.exception_handler(sqlite3.OperationalError)
+    async def database_error(_, exc):
+        # Низкий байт расширенного кода содержит основной код SQLite.
+        if getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return JSONResponse(
+                {"detail": "Идёт другая запись. Повторите действие через секунду."},
+                status_code=503, headers={"Retry-After": "1"},
+            )
+        raise exc
 
     @api.exception_handler(RuleError)
     async def rule_error(_, exc):
