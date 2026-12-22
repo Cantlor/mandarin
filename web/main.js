@@ -40,18 +40,27 @@ function keepFocus(){
 function errorMessage(e){
   return e.status?e.message:'Нет связи с сервером. Проверьте запуск и обновите страницу.'
 }
+function setBusy(value){
+  busy=value
+  document.body.classList.toggle('busy',value)
+  const branch=$('#branch')
+  if(branch)branch.disabled=value
+}
 async function load(){
+  const token=++viewToken
   try {
-    state=await request('state?store='+sid)
+    const data=await request('state?store='+sid)
+    if(token!==viewToken||data.store.id!==sid)return
+    state=data
     render()
   }catch(e){
+    if(token!==viewToken)return
     main.innerHTML=`<div class="notice">${esc(errorMessage(e))} ${btn('retry','Повторить')}</div>`
   }
 }
 async function act(route,data={}){
   if(busy)return
-  busy=true
-  document.body.classList.add('busy')
+  setBusy(true)
   const submit=modal.querySelector('button[type=submit]')
   if(submit){submit.disabled=true;submit.textContent='Выполняем…'}
   try{
@@ -69,8 +78,7 @@ async function act(route,data={}){
       if(submit){submit.disabled=false;submit.textContent='Повторить'}
     }else notify(message,true)
   }finally{
-    busy=false
-    document.body.classList.remove('busy')
+    setBusy(false)
   }
 }
 function header(){
@@ -104,7 +112,8 @@ function orderCard(){
   return `<div class="order"><div class="face face${o.avatar}">${pixel(o.avatar,49)}</div>
     <div class="request"><b>${o.buyer}</b>
       <div class="need">${pixel(o.sku,23)} ${o.title} <b>× ${o.qty}</b>
-      <span class="price">${enough?'по '+money(o.price):'в наличии '+o.available}</span></div></div>
+      ${enough?`<span class="price">по ${money(o.price)}</span>`:''}</div>
+      ${enough?'':`<small class="negative">в наличии ${o.available} шт.</small>`}</div>
     <div class="deal">${btn('skip','Пропустить','plain')}
     ${enough?btn('sell','Продать за '+money(o.qty*o.price),'orange'):btn('buy:'+o.sku,'Докупить товар','orange')}</div></div>`
 }
@@ -274,13 +283,19 @@ function show(name,key){
     box('Принять поставку',`<div class="fruit big">${pixel(key,40)}<b>${p.title}</b> · ${money(p.cost)} за шт.</div>
       <input type="hidden" name="sku" value="${key}">
       ${field('qty','Размер партии, шт.',Math.min(10,Math.max(1,Math.floor(s.cash/p.cost))),1,200)}
-      <div class="summary" id="purchase"></div>`,'buy','Закупить')
+      <div class="summary" id="purchase" aria-live="polite"></div>`,'buy','Закупить')
     const input=modal.querySelector('[name=qty]')
+    const submit=modal.querySelector('[type=submit]')
     input.oninput=()=>{
+      if(!input.validity.valid){
+        submit.disabled=true
+        $('#purchase').innerHTML=`<span class="negative">Введите целое число от ${input.min} до ${input.max}.</span>`
+        return
+      }
       const n=Number(input.value), total=n*p.cost
       $('#purchase').innerHTML=pair('Товар на складе',p.qty+' → '+(p.qty+n)+' шт.')+pair('Сумма заказа',money(total))+
         pair('Касса после закупки',total>s.cash?`<span class="negative">Не хватает ${money(total-s.cash)}</span>`:money(s.cash-total))
-      modal.querySelector('[type=submit]').disabled=total>s.cash||!input.validity.valid
+      submit.disabled=total>s.cash
     }
     input.oninput()
     input.select()
@@ -393,6 +408,16 @@ async function reconcile(){
     const a=await request('audit?store='+sid)
     // Окно могли закрыть или заменить другим, пока шла проверка.
     if(!modal.open||token!==boxToken)return
+    if(a.revision!==state.revision){
+      // Другая вкладка провела операции. Обновляем и журнал под открытой сверкой.
+      await load()
+      if(!modal.open||token!==boxToken)return
+      if(a.revision!==state.revision){
+        modal.close()
+        notify('Состояние изменилось. Повторите сверку.',true)
+        return
+      }
+    }
     const d=a.totals
     box(a.ok?'Итоги сходятся':'Обнаружены расхождения',`<p>«${a.store.name}» · За все дни без фильтров · Записей ${num(d.n)}</p>
       ${a.errors.length?`<div class="alert negative" role="alert">${a.errors.map(esc).join('<br>')}</div>`:''}
@@ -417,8 +442,11 @@ function resetFilters(){
   to=0
 }
 async function changeStore(id){
+  if(busy)return
   modal.close()
-  busy=true
+  // Не смешиваем ответ старой точки и действия по новой.
+  viewToken++
+  setBusy(true)
   try{
     const data=await request('state?store='+id)
     sid=id
@@ -426,7 +454,7 @@ async function changeStore(id){
     resetFilters()
     render()
   }catch(e){notify(errorMessage(e),true);render()}
-  finally{busy=false}
+  finally{setBusy(false)}
 }
 document.addEventListener('click',e=>{
   const button=e.target.closest('[data-action]')

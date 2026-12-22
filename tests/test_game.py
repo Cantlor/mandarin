@@ -1,5 +1,6 @@
 """Проверки API и файловой SQLite без зависимости от запущенного сервера."""
 import concurrent.futures
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -206,6 +207,50 @@ class Market(unittest.TestCase):
         self.assertEqual((orange["forecast"], orange["low"], orange["target"]), (13.56, 7, 21))
         self.act("grow")
         self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (7691, 716))
+
+    def test_same_queue_after_forecast_reset(self):
+        """Меняется размер автопоставки, а спрос и прежние проводки остаются теми же."""
+        self.act("sell")
+        self.act("buy", sku="apple", qty=10)
+        self.auto()
+        self.act("advance", days=1)
+        self.act("grow")
+        before = self.act("advance", days=7)
+        self.assertEqual(before["day"], 9)
+        other = self.path.with_name("reset.sqlite3")
+        with closing(sqlite3.connect(self.path)) as src, closing(sqlite3.connect(other)) as dst:
+            src.backup(dst)
+            old = src.execute("SELECT * FROM ledger ORDER BY id").fetchall()
+
+        with TestClient(create_app(other)) as second:
+            command = {"store": 1, "revision": before["revision"]}
+            reset = second.post("/api/adaptation/reset", json=command).raise_for_status().json()["state"]
+            self.assertEqual(reset["store"], before["store"])
+            for left, right in zip(before["stock"], reset["stock"], strict=True):
+                for key in ("sku", "qty", "history"):
+                    self.assertEqual(left[key], right[key])
+            second.post("/api/advance", json={"store": 1, "revision": reset["revision"],
+                                              "days": 1}).raise_for_status()
+            self.assertTrue(second.get("/api/audit").json()["ok"])
+        self.act("advance", days=1)
+        self.audit()
+
+        def day_nine(path):
+            with closing(sqlite3.connect(path)) as db:
+                previous = db.execute("SELECT * FROM ledger WHERE id<=? ORDER BY id", (old[-1][0],))
+                self.assertEqual(previous.fetchall(), old)
+                orders = db.execute("""SELECT note, sku, units FROM ledger WHERE day=9
+                                       AND kind IN ('sale','miss','skip') ORDER BY id""").fetchall()
+                lots = db.execute("""SELECT units FROM ledger WHERE day=9 AND kind='auto'
+                                     AND sku='orange' ORDER BY id""").fetchall()
+                return orders, [row[0] for row in lots]
+
+        orders, learned_lots = day_nine(self.path)
+        same_orders, reset_lots = day_nine(other)
+        self.assertEqual(orders, same_orders)
+        self.assertEqual([qty for _, sku, qty in orders if sku == "orange"], [1, 3, 3])
+        self.assertEqual((learned_lots, reset_lots), ([15], [7]))
+        print("Day 9, same queue: 15 oranges with forecast, 7 after reset.")
 
     def test_large_run(self):
         self.network()
