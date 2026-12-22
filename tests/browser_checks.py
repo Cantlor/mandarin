@@ -1,4 +1,4 @@
-"""Девять проверок интерфейса в настоящем браузере на временных базах."""
+"""Двенадцать проверок интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -315,10 +315,93 @@ def town_map_and_scenes(page, home, out):
     expect(page.locator("h1")).to_contain_text("У парка")
 
 
+def automation_starts_from_button(page, home, out):
+    """Одна кнопка включает правило в обеих точках. Раньше форма без галочки сохраняла «выключен»."""
+    prepare(page, home, NETWORK + [("auto", {"enabled": False, "low": 12, "target": 30})])
+    before = page.request.get(home + "/api/state").json()["store"]["cash"]
+    page.locator('main [data-action="auto"]').click()
+    submit = page.locator("#dialog [type=submit]")
+    expect(submit).to_contain_text("Включить и заказать на")
+    expect(page.locator("#planTotal")).to_contain_text("«У реки»")
+    submit.click()
+    expect(page.locator("#toast")).to_contain_text("Автозаказ включён во всей сети")
+    expect(page.locator('main [data-action="auto"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".branches")).not_to_contain_text("автозаказ выключен")
+    for store in (1, 2):
+        state = page.request.get(f"{home}/api/state?store={store}").json()
+        last = page.request.get(f"{home}/api/ledger?store={store}&kind=auto").json()["rows"]
+        if not state["store"]["auto"] or not last or "Цель 30" not in last[0]["note"]:
+            raise AssertionError(f"Автозаказ точки {store} ничего не привёз")
+        if store == 1 and state["store"]["cash"] >= before:
+            raise AssertionError("Поставка не списала деньги")
+    page.locator('main [data-action="auto"]').click()
+    page.locator('#dialog [data-action="autoOff"]').click()
+    expect(page.locator('main [data-action="auto"]')).to_have_attribute("aria-pressed", "false")
+
+
+def order_and_day_report(page, home, out):
+    """Общий заказ, итоги закрытого дня и отчёт, где числа сходятся между собой."""
+    prepare(page, home, [("advance", {"days": 2})])
+    page.locator('nav [data-action="tab:supply"]').click()
+    button = page.locator('main [data-action="order"]')
+    page.locator('.orderQty[name="grape"]').fill("200")
+    expect(button).to_be_disabled()
+    expect(page.locator("#orderTotal")).to_contain_text("не хватает")
+    for sku, qty in (("orange", 12), ("apple", 0), ("pear", 10), ("grape", 9)):
+        page.locator(f'.orderQty[name="{sku}"]').fill(str(qty))
+    expect(button).to_have_text("Заказать на 892 ₽")
+    for width in (320, 390, 768, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        for part in (page.locator(".orderQty").first, button):
+            box = part.bounding_box()
+            if box["x"] < 0 or box["x"] + box["width"] > width:
+                raise AssertionError(f"Заказ выходит за экран при {width} px")
+    button.click()
+    # После заказа видна сцена с поставкой, на складе весь товар сразу.
+    expect(page.locator("#toast")).to_contain_text("товаров 3, 31 шт. за 892 ₽")
+    expect(page.locator(".scene canvas")).to_be_visible()
+    page.locator('main [data-action="tomorrow"]').first.click()
+    page.locator("#dialog [type=submit]").click()
+    expect(page.locator(".recap h2")).to_have_text("Итоги: день 3")
+    page.locator('[data-action="recapReport"]').click()
+    expect(page.locator(".tiles")).to_be_visible()
+    data = page.request.get(home + "/api/report?start=3&end=3").json()["totals"]
+    money = lambda n: f"{n:,} ₽".replace(",", "\u00a0")
+    expect(page.locator(".tile b").first).to_have_text(money(data["revenue"]))
+    expect(page.locator(".statement").nth(1)).to_contain_text(money(data["closing"]))
+    page.locator('[data-action="period:all"]').click()
+    expect(page.locator(".bar")).to_have_count(4)
+    page.locator(".bar").nth(2).focus()
+    expect(page.locator(".bar").nth(2).locator(".tip")).to_contain_text(money(data["revenue"]))
+    for width in (320, 390, 768, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            raise AssertionError(f"Отчёт шире экрана при {width} px")
+    page.locator('[data-action="reportJournal"]').click()
+    expect(page.locator(".transactions")).to_be_visible()
+    page.locator("#kind").select_option("supply")
+    expect(page.locator(".transactions tbody")).not_to_contain_text("Продажа")
+
+
+def old_server_is_named(page, home, out):
+    """Файлы обновили, а процесс остался прежним. Игра говорит об этом вместо странного поведения."""
+    def previous(route):
+        state = route.fetch().json()
+        del state["build"]
+        route.fulfill(json=state)
+    page.route("**/api/state*", previous)
+    page.goto(home)
+    expect(page.locator("main h1")).to_have_text("Перезапустите игру")
+    page.unroute("**/api/state*")
+    page.locator('[data-action="retry"]').click()
+    expect(page.locator(".order")).to_be_visible()
+
+
 def run_checks(browser, out=None):
     failed = []
     for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
-                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes):
+                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
+                  automation_starts_from_button, order_and_day_report, old_server_is_named):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -330,7 +413,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 9 of 9.")
+    print("Browser checks passed: 12 of 12.")
 
 
 if __name__ == "__main__":

@@ -189,7 +189,7 @@ class Game:
                 self.post(sid, "blocked", 0,
                           f"{reason} Не хватило денег на партию за {order['total']} ₽", **fields)
 
-    def preview_rule(self, sid, enabled, low, target):
+    def preview_rule(self, sid, enabled, low, target, everywhere=False):
         """Что сделает set_rule в этой версии игры. Только чтение."""
         check_rule(low, target)
         cash = self.store(sid)["cash"]
@@ -198,7 +198,12 @@ class Game:
             for line in lines:
                 line.update(status="off", units=0, total=0, missing=0, cash_after=cash)
         after = lines[-1]["cash_after"]
-        return dict(revision=self.revision, day=self.day, enabled=enabled, lines=lines,
+        others = []
+        for store in self.rows("SELECT id,name FROM stores WHERE id<>?", sid) if everywhere else ():
+            plan = self.preview_rule(store["id"], enabled, low, target)
+            others.append(dict(name=store["name"], total=plan["total"], cash_after=plan["cash_after"],
+                               blocked=sum(p["status"] == "blocked" for p in plan["lines"])))
+        return dict(others=others, revision=self.revision, day=self.day, enabled=enabled, lines=lines,
                     cash=cash, total=cash - after, cash_after=after)
 
     def next_order(self, sid):
@@ -259,6 +264,30 @@ class Game:
                 self.new_queue(sid)
         return f"День {self.day}. Продаж за прогон: {sold}. Без товара ушли: {missed}."
 
+    def order(self, sid, lines):
+        """Один заказ поставщику на несколько товаров. Либо приезжает целиком, либо отклоняется."""
+        products = [p for p in self.stock(sid) if lines.get(p["sku"])]
+        if not products or len(products) != len(lines):
+            raise RuleError("Выберите товары из ассортимента этой точки.")
+        total = sum(p["cost"] * lines[p["sku"]] for p in products)
+        cash = self.store(sid)["cash"]
+        if total > cash:
+            raise RuleError(f"Заказ стоит {total} ₽, в кассе {cash} ₽. Уменьшите заказ на {total - cash} ₽.")
+        for p in products:
+            self.buy(sid, p["sku"], lines[p["sku"]], note="Заказ поставщику")
+        return total
+
+    def transfer(self, sid, amount):
+        """Деньги переходят в кассу другой точки. Для сети в целом это не доход и не расход."""
+        if self.level < 3:
+            raise RuleError("Переводить деньги можно после открытия второй точки.")
+        source, other = self.store(sid), self.store(3 - sid)
+        if not 0 < amount <= source["cash"]:
+            raise RuleError(f"В кассе «{source['name']}» только {source['cash']} ₽.")
+        self.post(sid, "transfer_out", -amount, f"В точку «{other['name']}»")
+        self.post(other["id"], "transfer_in", amount, f"Из точки «{source['name']}»")
+        return other["name"]
+
     def withdraw(self, sid, amount):
         s = self.store(sid)
         if amount <= 0 or amount > min(s["cash"], s["earned"] - s["wallet"]):
@@ -281,8 +310,12 @@ class Game:
         self.open_store(2)
         return "Сеть открыта. У филиала своя касса, склад и настройки заказа."
 
-    def set_rule(self, sid, enabled, low, target):
+    def set_rule(self, sid, enabled, low, target, everywhere=False):
         check_rule(low, target)
+        if everywhere:
+            for store in self.rows("SELECT id FROM stores ORDER BY id"):
+                self.set_rule(store["id"], enabled, low, target)
+            return
         self.db.execute("UPDATE stores SET auto=?,low=?,target=? WHERE id=?", (enabled, low, target, sid))
         note = f"Автозаказ включён. Минимумы: порог {low}, запас {target}" if enabled else "Автозаказ выключен"
         self.post(sid, "rule", 0, note)

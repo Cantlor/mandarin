@@ -4,6 +4,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+from typing import Annotated
+
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -12,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from game import Game, RuleError, initialize, transaction
-from reports import audit, report, snapshot
+from reports import audit, overview, report, snapshot
 
 ROOT = Path(__file__).resolve().parent
 
@@ -28,8 +30,14 @@ class Purchase(Action):
     qty: int = Field(ge=1, le=200)
 
 
+class Order(Action):
+    lines: dict[Annotated[str, Field(pattern="^[a-z]{1,16}$")],
+                Annotated[int, Field(ge=1, le=200)]] = Field(min_length=1, max_length=20)
+
+
 class Rule(Action):
     enabled: bool
+    everywhere: bool = False
     low: int = Field(ge=0, le=199)
     target: int = Field(ge=1, le=200)
 
@@ -38,8 +46,24 @@ class Simulation(Action):
     days: int = Field(ge=1, le=60)
 
 
-class Withdrawal(Action):
+class Money(Action):
     amount: int = Field(ge=1, le=10**9)
+
+
+def automation_note(game, before):
+    """Что сделал автозаказ после этой команды: коротко — списком, много — числом."""
+    note = ""
+    for kind, label in (("auto", "Автозаказ привёз"), ("blocked", "На автозаказ не хватило денег")):
+        rows = game.rows("""SELECT p.title, SUM(l.units) units, COUNT(*) n
+                             FROM ledger l JOIN products p USING(sku)
+                             WHERE l.id>? AND l.kind=? GROUP BY p.sku ORDER BY p.rowid""", before, kind)
+        if not rows:
+            continue
+        if len(rows) > 3:
+            note += f" {label}: товаров {len(rows)}, поставок {sum(r['n'] for r in rows)}."
+        else:
+            note += f" {label}: " + ", ".join(f"{r['title'].casefold()} {r['units']} шт." for r in rows)
+    return note
 
 
 def create_app(path):
@@ -92,9 +116,19 @@ def create_app(path):
 
     @api.get("/api/auto/preview")
     def preview(enabled: bool, low: int = Query(ge=0, le=199), target: int = Query(ge=1, le=200),
-                store: int = Query(1, ge=1, le=2)):
+                store: int = Query(1, ge=1, le=2), everywhere: bool = False):
         with transaction(path) as db:
-            return Game(db).preview_rule(store, enabled, low, target)
+            return Game(db).preview_rule(store, enabled, low, target, everywhere)
+
+    @api.get("/api/report")
+    def summary(store: int = Query(0, ge=0, le=2), start: int = Query(1, ge=1, le=10**9),
+                end: int | None = Query(None, ge=1, le=10**9)):
+        """Отчёт за период. store=0 — вся сеть."""
+        with transaction(path) as db:
+            game = Game(db)
+            if store:
+                game.store(store)
+            return overview(game, store, start, end or game.day)
 
     @api.get("/api/ledger")
     def journal(store: int = Query(1, ge=1, le=2), start: int = Query(1, ge=1, le=10**9),
@@ -121,13 +155,7 @@ def create_app(path):
             message = execute(game)
             db.execute("UPDATE game SET revision=revision+1")
             game.revision += 1
-            events = game.one("""SELECT COUNT(*) FILTER (WHERE kind='auto') bought,
-                                COUNT(*) FILTER (WHERE kind='blocked') blocked
-                                FROM ledger WHERE id>?""", before)
-            if events["bought"]:
-                message += f" Автопоставок: {events['bought']}."
-            if events["blocked"]:
-                message += f" Не хватило денег на {events['blocked']} автозаказ(ов)."
+            message += automation_note(game, before)
             # Что привезли по этой команде в каждую точку: вручную, автозаказом или при открытии.
             delivery = {}
             for row in game.rows("""SELECT DISTINCT l.store, l.sku FROM ledger l JOIN products p USING(sku)
@@ -141,6 +169,20 @@ def create_app(path):
         def execute(game):
             game.buy(body.store, body.sku, body.qty)
             return f"Поставка принята. На склад добавлено {body.qty} шт."
+        return apply(body, execute)
+
+    @api.post("/api/order")
+    def order(body: Order):
+        def execute(game):
+            total = game.order(body.store, body.lines)
+            return f"Заказ принят: товаров {len(body.lines)}, {sum(body.lines.values())} шт. за {total} ₽."
+        return apply(body, execute)
+
+    @api.post("/api/transfer")
+    def transfer(body: Money):
+        def execute(game):
+            name = game.transfer(body.store, body.amount)
+            return f"{body.amount} ₽ переведены в кассу «{name}»."
         return apply(body, execute)
 
     @api.post("/api/sell")
@@ -166,8 +208,9 @@ def create_app(path):
     @api.post("/api/auto")
     def automation(body: Rule):
         def execute(game):
-            game.set_rule(body.store, body.enabled, body.low, body.target)
-            return "Правило сохранено." if body.enabled else "Автозаказ выключен."
+            game.set_rule(body.store, body.enabled, body.low, body.target, body.everywhere)
+            where = " во всей сети" if body.everywhere and game.level == 3 else ""
+            return f"Автозаказ {'включён' if body.enabled else 'выключен'}{where}."
         return apply(body, execute)
 
     @api.post("/api/adaptation/reset")
@@ -178,7 +221,7 @@ def create_app(path):
         return apply(body, execute)
 
     @api.post("/api/withdraw")
-    def withdraw(body: Withdrawal):
+    def withdraw(body: Money):
         def execute(game):
             game.withdraw(body.store, body.amount)
             return f"В кошелёк поступило {body.amount} ₽."
