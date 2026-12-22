@@ -277,11 +277,22 @@ function road(c,front,level,branch,stock) {
   }
 }
 
+// Парк и лавка меняются только с уровнем, точкой и наполнением ящиков. Между продажами берём готовые.
+let scene={}
+function layers(level,branch,stock) {
+  const key=[level,branch,...stock.map(p=>p.sku+crateFill(p))].join()
+  if(scene.key!==key){
+    const [background,front]=[0,1].map(()=>Object.assign(document.createElement('canvas'),{width:384,height:136}))
+    road(background.getContext('2d'),front.getContext('2d'),level,branch,stock)
+    scene={key,background,front}
+  }
+  return scene
+}
+
 export function street(canvas, state) {
   const ctx=canvas.getContext('2d')
-  const [background,front]=[0,1].map(()=>Object.assign(document.createElement('canvas'),{width:384,height:136}))
   const stage=state.level, branch=state.store.id===2
-  road(background.getContext('2d'),front.getContext('2d'),stage,branch,state.stock)
+  const {background,front}=layers(stage,branch,state.stock)
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const start=performance.now()
   let van, cargo

@@ -1,4 +1,4 @@
-"""Семь проверок интерфейса в настоящем браузере на временных базах."""
+"""Восемь проверок интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -263,10 +263,28 @@ def van_brings_goods(page, home, out):
     expect_van("Без анимации", True, False, False, True)
 
 
+def wait_cursor_only_when_slow(page, home, out):
+    page.clock.install()
+    prepare(page, home, [])
+    page.clock.pause_at(time.time() + 60)
+    waiting = page.locator("body.busy")
+    held = []
+    page.route("**/api/sell", lambda route: held.append(route), times=1)
+    with page.expect_request("**/api/sell"):
+        page.locator(".order [data-action=sell]").click()
+    page.clock.run_for(200)
+    expect(waiting).to_have_count(0)
+    page.clock.run_for(200)
+    expect(waiting).to_have_count(1)
+    held[0].continue_()
+    expect(page.locator(".queue b")).to_have_text("11")
+    expect(waiting).to_have_count(0)
+
+
 def run_checks(browser, out=None):
     failed = []
     for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
-                  stock_in_crates, crates_after_growth, van_brings_goods):
+                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -278,7 +296,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 7 of 7.")
+    print("Browser checks passed: 8 of 8.")
 
 
 if __name__ == "__main__":

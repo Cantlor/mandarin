@@ -4,7 +4,7 @@ import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.
 const $=sel=>document.querySelector(sel)
 const main=$('#main'), modal=$('#dialog')
 let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
-let boxToken=0, planToken=0, planTimer, opener=()=>{}
+let busyTimer, boxToken=0, planToken=0, planTimer, opener=()=>{}
 let query='', filter='', page=1, productSearch='', productFilter='all', from=1, to=0
 
 async function request(path,data){
@@ -42,7 +42,10 @@ function errorMessage(e){
 }
 function setBusy(value){
   busy=value
-  document.body.classList.toggle('busy',value)
+  // Обычный ответ приходит за десятки миллисекунд. Курсор ожидания показываем только при заметной паузе.
+  clearTimeout(busyTimer)
+  if(value)busyTimer=setTimeout(()=>document.body.classList.add('busy'),300)
+  else document.body.classList.remove('busy')
   const branch=$('#branch')
   if(branch)branch.disabled=value
 }
