@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+*.py[cod]
+*.db*
+*.sqlite*
+.env*
+.vscode/
+.idea/
+playwright-report/
+.DS_Store
