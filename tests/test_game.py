@@ -1,0 +1,217 @@
+"""Проверки API и файловой SQLite без зависимости от запущенного сервера."""
+import concurrent.futures
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from fastapi.testclient import TestClient
+
+from app import create_app
+
+
+class Market(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "test.sqlite3"
+        self.client = self.enterContext(TestClient(create_app(self.path)))
+
+    def state(self, store=1):
+        return self.client.get("/api/state", params={"store": store}).json()
+
+    def act(self, route, store=1, status=200, **fields):
+        data = {"revision": self.state(store)["revision"], "store": store, **fields}
+        result = self.client.post("/api/" + route, json=data)
+        self.assertEqual(result.status_code, status, result.text[:300])
+        return result.json().get("state")
+
+    def auto(self, store=1):
+        return self.act("auto", store=store, enabled=True, low=3, target=10)
+
+    def audit(self, store=1):
+        result = self.client.get("/api/audit", params={"store": store}).json()
+        self.assertTrue(result["ok"], result["errors"])
+        return result["totals"]
+
+    def network(self):
+        self.auto()
+        self.act("advance", days=1)
+        self.act("grow")
+        self.act("advance", days=7)
+        return self.act("grow")
+
+    def test_initial_sale_and_balance(self):
+        s = self.state()
+        self.assertEqual((s["store"]["cash"], s["today"]["purchases"]), (2924, 1076))
+        s = self.act("buy", sku="orange", qty=3)
+        self.assertEqual((s["store"]["cash"], s["stock"][0]["qty"]), (2852, 17))
+        s = self.act("sell")
+        self.assertEqual((s["store"]["cash"], s["stock"][0]["qty"]), (2942, 15))
+        self.assertEqual((s["store"]["earned"], s["today"]["revenue"]), (42, 90))
+        self.assertEqual(s["queue"], 11)
+        self.audit()
+
+    def test_rejects_bad_inputs_and_insufficient_funds(self):
+        old = self.state()
+        for sku, qty in (("orange", -1), ("orange", 0), ("orange", "3"), ("orange", True),
+                         ("grape", 200), ("lemon", 4), ("unknown", 1)):
+            self.act("buy", status=422, sku=sku, qty=qty)
+        self.act("auto", enabled=True, low=5, target=5, status=422)
+        self.act("advance", days=61, status=422)
+        self.act("grow", status=422)
+        self.assertEqual(old, self.state())
+
+    def test_no_overselling_or_consuming_failed_order(self):
+        self.act("advance", days=5)
+        for _ in range(12):
+            s = self.state()
+            if s["order"]["available"] < s["order"]["qty"]:
+                break
+            self.act("sell")
+        else:
+            self.fail("Ожидался дефицит")
+        self.act("sell", status=422)
+        self.assertEqual(s, self.state())
+        skipped = self.act("skip")
+        self.assertEqual(skipped["store"]["cash"], s["store"]["cash"])
+        self.assertEqual(skipped["queue"], s["queue"] - 1)
+        self.assertTrue(any(p["history"][0]["sold"] < p["history"][0]["demand"] for p in s["stock"]))
+        self.audit()
+
+    def test_double_submit_under_concurrency(self):
+        def close_order(_):
+            return self.client.post("/api/sell", json={"store": 1, "revision": 0}).status_code
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual(sorted(workers.map(close_order, [1, 2])), [200, 409])
+        self.assertEqual(self.state()["queue"], 11)
+        self.assertEqual(self.audit()["revenue"], 90)
+
+    def test_draw_only_earned_profit(self):
+        self.act("withdraw", amount=1, status=422)
+        self.act("sell")
+        self.act("withdraw", amount=43, status=422)
+        s = self.act("withdraw", amount=42)
+        self.assertEqual(s["store"]["cash"], 2972)
+        self.assertEqual(s["store"]["wallet"], 42)
+        self.assertEqual(s["store"]["available"], 0)
+        self.assertEqual(self.audit()["profit"], 42)
+
+    def test_auto_shortfall_and_complete_lots(self):
+        s = self.act("auto", enabled=True, low=14, target=200)
+        self.assertEqual(s["store"]["cash"], 2924)
+        self.assertTrue(all(r["kind"] == "blocked" and r["amount"] == 0 for r in s["recent"][:4]))
+        s = self.act("auto", enabled=True, low=8, target=11)
+        self.assertEqual(s["store"]["cash"], 2924 - 28*3)
+        self.assertEqual(s["recent"][0]["kind"], "auto")
+        self.assertEqual(s["recent"][0]["stock_after"], 11)
+        self.audit()
+
+    def test_forecast_includes_skips_and_alters_order(self):
+        for _ in range(12):
+            self.act("skip")
+        self.act("sell", status=422)
+        self.auto()
+        s = self.act("advance", days=1)
+        for p in s["stock"]:
+            h = p["history"][0]
+            self.assertEqual(h["sold"], 0)
+            new = round(0.6 * 6 + 0.4 * h["demand"], 2)
+            self.assertEqual(p["forecast"], new)
+        self.assertTrue(any(p["target"] > 10 for p in s["stock"]))
+        saved = self.act("adaptation/reset")
+        self.assertTrue(all((p["forecast"], p["target"], p["samples"]) == (6, 10, 0)
+                            for p in saved["stock"]))
+        self.assertEqual(saved["store"], s["store"])
+        self.assertEqual(saved["stock"][0]["history"], s["stock"][0]["history"])
+        self.assertEqual(saved["recent"][1:], s["recent"][:4])
+        self.assertEqual(self.audit()["revenue"], 0)
+
+    def test_new_shelf_before_first_offer(self):
+        self.auto()
+        self.act("advance", days=1)
+        first = self.act("grow")
+        self.assertEqual(len(first["stock"]), 6)
+        second = self.act("advance", days=1)
+        self.assertEqual(second["stock"][-1]["samples"], 0)
+        third = self.act("advance", days=1)
+        self.assertEqual(third["stock"][-1]["samples"], 1)
+
+    def test_persist_on_restart(self):
+        self.auto()
+        self.act("advance", days=2)
+        original = self.act("sell")
+        # Новый экземпляр приложения заново выполняет инициализацию той же базы.
+        with TestClient(create_app(self.path)) as another:
+            self.assertEqual(another.get("/api/state").json(), original)
+
+    def test_filters_search_and_aggregate(self):
+        self.auto()
+        self.act("advance", days=10)
+        def get(**opts):
+            return self.client.get("/api/ledger", params=opts).json()
+
+        one, two = get(kind="sale"), get(kind="sale", page=2)
+        self.assertEqual(one["totals"], two["totals"])
+        self.assertEqual(len(one["rows"]), 20)
+        self.assertLess(two["rows"][0]["id"], one["rows"][-1]["id"])
+        self.assertEqual(one["totals"]["revenue"], self.audit()["revenue"])
+        apples = get(q="ЯБЛОК", start=1, end=1, kind="buy")
+        self.assertEqual(apples["totals"]["purchases"], 192)
+        self.assertEqual(get(q="несуществующий товар")["totals"]["n"], 0)
+        self.assertEqual(self.client.get("/api/ledger?start=4&end=2").status_code, 422)
+
+    def test_expansion_transfer_and_store_independence(self):
+        first = self.network()
+        self.assertEqual(first["level"], 3)
+        second = self.state(2)
+        self.assertEqual(second["store"]["cash"], 716)
+        self.assertEqual(second["store"]["auto"], 0)
+        self.assertEqual(second["queue"], 24)
+        self.assertEqual(self.audit()["funding"] + self.audit(2)["funding"], 4000)
+        self.act("sell", store=2)
+        self.assertEqual(self.state()["store"], first["store"])
+        self.act("grow", status=422)
+        self.audit(2)
+
+    def test_rollback_if_journal_write_fails(self):
+        original = self.state()
+        with sqlite3.connect(self.path) as db:
+            db.execute("""CREATE TRIGGER fail BEFORE INSERT ON ledger
+                          BEGIN SELECT RAISE(ABORT,'test'); END""")
+        db.close()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.act("sell")
+        self.assertEqual(original, self.state())
+
+    def test_audit_detects_discrepancy(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE stock SET qty=qty+1 WHERE sku='orange'")
+        db.close()
+        result = self.client.get("/api/audit").json()
+        self.assertFalse(result["ok"])
+        self.assertIn("Мандарины", result["errors"][0])
+
+    def test_screenshot_walkthrough(self):
+        self.act("sell")
+        self.act("buy", sku="apple", qty=10)
+        self.auto()
+        self.act("advance", days=1)
+        self.act("grow")
+        day9 = self.act("advance", days=7)
+        self.assertEqual(day9["day"], 9)
+        total = self.audit()
+        self.assertEqual((total["n"], total["revenue"], total["net"]), (223, 20529, 10941))
+        orange = day9["stock"][0]
+        self.assertEqual((orange["forecast"], orange["low"], orange["target"]), (13.56, 7, 21))
+        self.act("grow")
+        self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (7691, 716))
+
+    def test_large_run(self):
+        self.network()
+        self.auto(2)
+        self.act("advance", days=60)
+        a, b = self.audit(), self.audit(2)
+        self.assertGreater(a["n"] + b["n"], 3000)
+        self.assertEqual(self.state(2)["day"], self.state()["day"])
+        print(f"60 days, both stores: {a['n'] + b['n']} total rows, cash {a['net']} + {b['net']} RUB")

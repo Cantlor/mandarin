@@ -74,7 +74,7 @@ class Game:
         return self.one("SELECT * FROM stores WHERE id=?", sid)
 
     def stock(self, sid):
-        rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples
+        rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples, s.first_offered
                              FROM stock s JOIN products p USING(sku)
                              WHERE s.store=? ORDER BY p.rowid""", sid)
         s = self.store(sid)
@@ -118,9 +118,12 @@ class Game:
             self.buy(sid, p["sku"], qty, note="Первая поставка")
         self.new_queue(sid)
 
-    def unlock(self, sid):
-        self.db.execute("""INSERT OR IGNORE INTO stock(store,sku,forecast)
-                           SELECT ?,sku,? FROM products WHERE tier<=?""", (sid, INITIAL, self.level))
+    def unlock(self, sid, *, tomorrow=False):
+        # Расширение добавляет полки сразу, покупателей новых товаров — со следующего дня.
+        first_day = self.day + int(tomorrow)
+        self.db.execute("""INSERT OR IGNORE INTO stock(store,sku,forecast,first_offered)
+                           SELECT ?,sku,?,? FROM products WHERE tier<=?""",
+                        (sid, INITIAL, first_day, self.level))
 
     def new_queue(self, sid):
         rng = random.Random(811 * self.day + 37 * sid)
@@ -192,14 +195,8 @@ class Game:
                             FROM ledger WHERE day=? AND store=? AND kind IN ('sale','skip','miss')
                             GROUP BY sku""", self.day, sid)
         totals = {r["sku"]: r for r in rows}
-        # После расширения новая очередь появится лишь завтра.
-        # Сегодня клубника и лимоны ещё не предлагались ни одному покупателю.
-        upgraded_today = self.db.execute(
-            "SELECT 1 FROM ledger WHERE store=? AND day=? AND kind='grow' AND note=?",
-            (sid, self.day, STEPS[1]["title"])
-        ).fetchone()
         for p in self.stock(sid):
-            if upgraded_today and p["tier"] == 2:
+            if self.day < p["first_offered"]:
                 continue
             r = totals.get(p["sku"], {"demand": 0, "sold": 0})
             prediction = round((1 - ALPHA) * p["forecast"] + ALPHA * r["demand"], 2)
@@ -242,7 +239,7 @@ class Game:
         self.level += 1
         self.db.execute("UPDATE game SET level=?", (self.level,))
         if self.level == 2:
-            self.unlock(1)
+            self.unlock(1, tomorrow=True)
             self.replenish(1)
             return "Магазин открыт. Добавлены клубника и лимоны. Завтра придут 24 покупателя."
         self.post(1, "transfer_out", -step["capital"], "В точку «У реки»")
