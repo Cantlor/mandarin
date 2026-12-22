@@ -44,12 +44,12 @@ class Market(unittest.TestCase):
 
     def test_initial_sale_and_balance(self):
         s = self.state()
-        self.assertEqual((s["store"]["cash"], s["today"]["purchases"]), (19660, 5340))
+        self.assertEqual((s["store"]["cash"], s["today"]["purchases"]), (17560, 7440))
         s = self.act("buy", sku="orange", qty=3)
         orange = s["stock"][0]
-        self.assertEqual((s["store"]["cash"], orange["qty"], orange["coming"]), (19210, 12, 3))
+        self.assertEqual((s["store"]["cash"], orange["qty"], orange["coming"]), (17110, 26, 3))
         s = self.act("sell")
-        self.assertEqual((s["store"]["cash"], s["stock"][0]["qty"]), (19710, 10))
+        self.assertEqual((s["store"]["cash"], s["stock"][0]["qty"]), (17610, 24))
         self.assertEqual((s["store"]["earned"], s["today"]["revenue"]), (200, 500))
         self.assertEqual(s["queue"], 11)
         self.audit()
@@ -97,21 +97,21 @@ class Market(unittest.TestCase):
         # Вечером уйдут 800 ₽ аренды и 201 ₽ налога, поэтому забрать можно 329 ₽.
         self.act("withdraw", amount=330, status=422)
         s = self.act("withdraw", amount=329)
-        self.assertEqual(s["store"]["cash"], 19660 + 3350 - 329)
+        self.assertEqual(s["store"]["cash"], 17560 + 3350 - 329)
         self.assertEqual((s["store"]["wallet"], s["store"]["available"]), (329, 0))
         self.assertEqual(self.audit()["profit"], 1330)
 
     def test_auto_shortfall(self):
-        cash = self.act("buy", sku="grape", qty=98)["store"]["cash"]
-        self.assertEqual(cash, 1040)
+        cash = self.act("buy", sku="grape", qty=87)["store"]["cash"]
+        self.assertEqual(cash, 1030)
         s = self.act("auto", enabled=True, low=26, target=200)
-        # Винограда с учётом пути 100 кг, он выше порога. После 800 ₽ на аренду остаётся 240 ₽: один-два килограмма, остальное записано отказом.
+        # Винограда с учётом пути 89 кг, он выше порога. После 800 ₽ на аренду остаётся 230 ₽: один-два килограмма, остальное записано отказом.
         spent = cash - s["store"]["cash"]
-        self.assertTrue(150 < spent <= 240, spent)
+        self.assertTrue(150 < spent <= 230, spent)
         refused = self.client.get("/api/ledger?kind=blocked").json()["rows"]
         self.assertEqual({r["amount"] for r in refused}, {0})
-        self.assertEqual(sum(p["coming"] for p in s["stock"]) - 98 + sum(r["units"] for r in refused),
-                         sum(200 - x for x in (6, 8, 2)))
+        self.assertEqual(sum(p["coming"] for p in s["stock"]) - 87 + sum(r["units"] for r in refused),
+                         sum(200 - x for x in (20, 8, 2)))
         self.audit()
 
     def test_forecast_includes_skips_and_alters_order(self):
@@ -210,11 +210,11 @@ class Market(unittest.TestCase):
         day9 = self.act("advance", days=7)
         self.assertEqual(day9["day"], 9)
         total = self.audit()
-        self.assertEqual((total["n"], total["revenue"], total["net"]), (281, 71410, 18335))
+        self.assertEqual((total["n"], total["revenue"], total["net"]), (280, 71910, 18505))
         orange = day9["stock"][0]
         self.assertEqual((orange["forecast"], orange["low"], orange["target"]), (14.33, 22, 23))
         self.act("grow")
-        self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (4335, 2060))
+        self.assertEqual((self.audit()["net"], self.audit(2)["net"]), (4505, 2060))
 
     def test_same_queue_after_forecast_reset(self):
         """Меняется размер автопоставки, а спрос и прежние проводки остаются теми же."""
@@ -271,7 +271,7 @@ class Market(unittest.TestCase):
         self.assertEqual(delivery("sell"), {})
         self.assertEqual(delivery("auto", enabled=True, low=1, target=2), {})
         self.act("auto", enabled=False, low=2, target=5)
-        self.assertEqual(delivery("advance", days=1), {"1": ["orange", "apple", "pear", "grape"]})
+        self.assertEqual(delivery("advance", days=1), {"1": ["apple", "pear", "grape"]})
 
     def test_delivery_on_opening_branch(self):
         self.auto()

@@ -56,7 +56,7 @@ class ReconciliationTest(unittest.TestCase):
         self.command('withdraw', amount=329)
         data = self.review()
         self.assertTrue(data['ok'])
-        self.assertEqual(data['inventory_cost'], 5340-11*150-2*90-190)
+        self.assertEqual(data['inventory_cost'], 7440-11*150-2*90-190)
         self.assertEqual(data['assets_plus_draws'], 25000+1330)
         self.assertEqual(data['funding_plus_profit'], 25000+1330)
 

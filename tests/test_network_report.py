@@ -47,9 +47,9 @@ class NetworkReport(unittest.TestCase):
         r = self.report(store=1)
         t = r["totals"]
         self.assertEqual((t["revenue"], t["cost_of_sales"], t["rent"], t["tax"], t["fees"], t["profit"]),
-                         (71410, 43130, 14800, 4285, 3000, 6195))
+                         (71910, 43430, 14800, 4315, 3000, 6365))
         self.assertEqual((t["opening"], t["capital"], t["purchases"], t["dues"], t["closing"]),
-                         (0, 25000, 55990, 19085, 18335))
+                         (0, 25000, 56290, 19115, 18505))
         self.assertEqual(r["inventory_cost"], 12860)
 
     def test_every_breakdown_adds_up(self):
@@ -109,7 +109,7 @@ class NetworkReport(unittest.TestCase):
         result = self.act("order", lines={"grape": 5, "orange": 10})
         self.assertEqual(result["delivery"], {})
         self.assertEqual([p["coming"] for p in result["state"]["stock"]], [10, 0, 0, 5])
-        self.assertEqual(result["state"]["store"]["cash"], 19660 - 1500 - 950)
+        self.assertEqual(result["state"]["store"]["cash"], 17560 - 1500 - 950)
         self.assertEqual(self.act("advance", days=1)["delivery"], {"1": ["orange", "grape"]})
         self.audits()
 

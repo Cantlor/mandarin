@@ -237,7 +237,8 @@ class Game:
         else:
             self.post(sid, "transfer_in", STEPS[2]["capital"], "Из точки «У парка»")
         self.unlock(sid, tomorrow=not first)
-        quantities = [12, 14, 6, 6] if first else [16, 18, 7, 7, 3, 5]
+        # Первой партии хватает на два дня: в первый игрок учится продавать, во второй — заказывать.
+        quantities = [26, 14, 6, 6] if first else [16, 18, 7, 7, 3, 5]
         for p, qty in zip(self.stock(sid), quantities):
             self.buy(sid, p["sku"], qty, note="Первая партия")
         if first:

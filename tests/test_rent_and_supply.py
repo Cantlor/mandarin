@@ -38,8 +38,8 @@ class DailyCosts(unittest.TestCase):
 
     def broke(self):
         """Почти вся касса ушла в виноград, выручки нет: на аренду не хватает 600 ₽."""
-        self.act("buy", sku="grape", qty=100)
-        self.act("buy", sku="apple", qty=5)
+        self.act("buy", sku="grape", qty=88)
+        self.act("buy", sku="apple", qty=7)
         for _ in range(12):
             self.act("skip")
         self.assertEqual(self.state()["store"]["cash"], 210)
@@ -49,7 +49,7 @@ class DailyCosts(unittest.TestCase):
         self.act("buy", sku="pear", qty=7)
         ordered = self.act("buy", sku="pear", qty=3)["state"]
         pear = ordered["stock"][2]
-        self.assertEqual((pear["qty"], pear["coming"], ordered["store"]["cash"]), (6, 10, 19660 - 1900))
+        self.assertEqual((pear["qty"], pear["coming"], ordered["store"]["cash"]), (6, 10, 17560 - 1900))
         self.assertEqual((self.audit()["coming_cost"], self.audit()["ok"]), (1900, True))
         for _ in range(12):
             self.act("skip")
@@ -62,12 +62,25 @@ class DailyCosts(unittest.TestCase):
         self.assertTrue(self.audit()["ok"])
 
     def test_shortage_cannot_be_fixed_the_same_day(self):
-        for _ in range(7):
-            self.act("sell")
-        order = self.state()["order"]
-        self.assertEqual((order["sku"], order["qty"], order["available"]), ("orange", 2, 1))
-        self.act("buy", sku="orange", qty=20)
+        # Первой партии хватает на два дня. На третий без заказа полки пустеют.
+        order = self.act("advance", days=2)["state"]["order"]
+        while order["available"] >= order["qty"]:
+            order = self.act("sell")["state"]["order"]
+        self.act("buy", sku=order["sku"], qty=20)
         self.assertIn("на завтра", self.act("sell", status=422)["detail"])
+
+    def test_first_batch_lasts_two_days(self):
+        """В первый день можно только продавать. Ко второму вечеру игра уже просит заказать товар."""
+        self.assertEqual(self.state()["came"], 0)
+        day2 = self.act("advance", days=1)["state"]
+        self.assertTrue(all(p["qty"] for p in day2["stock"]), "С первого дня должен остаться запас")
+        self.assertGreater(day2["plan"]["units"], 0)
+        self.act("sell")
+        self.assertEqual((self.act("skip")["state"]["came"], self.state()["queue"]), (2, 10))
+        day3 = self.act("advance", days=1)["state"]
+        self.assertEqual((self.rows(kind="miss"), day3["came"]), ([], 0))
+        self.act("advance", days=1)
+        self.assertTrue(self.rows(kind="miss"), "Без заказа на третий день товара не хватает")
 
     def test_first_day_by_hand(self):
         s = self.act("advance", days=1)["state"]
@@ -75,7 +88,7 @@ class DailyCosts(unittest.TestCase):
         revenue = self.api.get("/api/report?start=1&end=1").json()["totals"]["revenue"]
         self.assertEqual(paid["rent"], (-800, -800, "6 м² по 4\u00a0000\u00a0₽ в месяц"))
         self.assertEqual(paid["tax"][:2], (-tax(revenue), -tax(revenue)))
-        self.assertEqual(s["store"]["cash"], 19660 + revenue - 800 - tax(revenue))
+        self.assertEqual(s["store"]["cash"], 17560 + revenue - 800 - tax(revenue))
         self.assertEqual([tax(n) for n in (0, 8, 9, 500, 4500, 8325)], [0, 0, 1, 30, 270, 500])
 
     def test_rent_grows_with_business_and_branch_starts_tomorrow(self):

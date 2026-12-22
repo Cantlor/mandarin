@@ -19,7 +19,7 @@ GROUPS = {
     "money": ("seed", "transfer_in", "transfer_out", "draw", "grow"),
 }
 # Меняется вместе с полями, на которые рассчитан интерфейс.
-BUILD = 5
+BUILD = 6
 ENTRIES = """SELECT l.*, p.title FROM ledger l LEFT JOIN products p USING(sku)"""
 SUMS = """COUNT(*) n,
     COALESCE(SUM(CASE WHEN kind='sale' THEN amount ELSE 0 END),0) revenue,
@@ -56,6 +56,8 @@ def snapshot(game, sid):
             "SELECT avatar FROM queue WHERE store=? ORDER BY ticket LIMIT 4", sid
         )],
         queue=game.one("SELECT count(*) n FROM queue WHERE store=?", sid)["n"],
+        came=game.one("SELECT COUNT(*) n FROM ledger WHERE store=? AND day=? AND kind IN ('sale','skip','miss')",
+                      sid, game.day)["n"],
         today=game.one(f"SELECT {SUMS} FROM ledger WHERE store=? AND day=?", sid, game.day),
         recent=game.rows(ENTRIES + " WHERE l.store=? ORDER BY l.id DESC LIMIT 5", sid),
     )

@@ -26,6 +26,9 @@ const paths={
   clock:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2',
   shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M8 11l3 3 5-5',
   filter:'M3 6h18M6 12h12M9 18h6',
+  lens:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M8.5 8.5a1.7 1.7 0 1 1 2.3 1.6q-.8.3-.8 1.2M10 13.3h.01',
+  minus:'M5 12h14',
+  menu:'M4 6h16M4 12h16M4 18h16',
   pin:'M19 9q0 5-7 13Q5 14 5 9a7 7 0 1 1 14 0M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
 }
 export const ic=(name,size=18)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`

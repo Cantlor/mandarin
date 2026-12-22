@@ -42,6 +42,10 @@ def isolated_server(database=None):
                 raise RuntimeError("Local test server did not stop.")
 
 
+# Обучение скрывает разделы первых дней. Проверкам правил игры оно не нужно: у него проверки свои.
+NO_GUIDE = "localStorage.setItem('mandarin-guide', 'off')"
+
+
 def prepare(page, home, steps):
     """Создаём партию через API. Базы из комплекта и сохранение игрока не нужны."""
     state = page.request.get(home + "/api/state").json()
@@ -143,7 +147,7 @@ def purchase_input(page, home, out):
     expect(save).to_be_enabled()
     expect(preview).to_contain_text("1\u00a0330 ₽")
     save.click()
-    expect(page.locator(".cash .amount")).to_have_text("18\u00a0330 ₽")
+    expect(page.locator(".cash .amount")).to_have_text("16\u00a0230 ₽")
     pears = page.locator("#products tr", has_text="Груши")
     expect(pears).to_contain_text("6 кг")
     expect(pears).to_contain_text("едет 7 кг")
@@ -203,7 +207,7 @@ def stock_in_crates(page, home, out):
     prepare(page, home, [])
     canvas = page.locator(".scene canvas")
     expect(canvas).to_have_attribute(
-        "aria-label", "Фруктовая лавка. В ящиках: мандарины 12, яблоки 14, груши 6, виноград 6")
+        "aria-label", "Фруктовая лавка. В ящиках: мандарины 26, яблоки 14, груши 6, виноград 6")
     start = crate_pixels(page, 1)
     if not all(start):
         raise AssertionError(f"Товар есть на складе, но ящик пуст: {start}")
@@ -386,7 +390,9 @@ def order_and_day_report(page, home, out):
     data = page.request.get(home + "/api/report?start=3&end=3").json()["totals"]
     money = lambda n: f"{n:,} ₽".replace(",", "\u00a0")
     expect(page.locator(".tile b").first).to_have_text(money(data["revenue"]))
+    page.locator('[data-action="part:tables"]').click()
     expect(page.locator(".statement").nth(1)).to_contain_text(money(data["closing"]))
+    page.locator('[data-action="part:main"]').click()
     page.locator('[data-action="period:all"]').click()
     expect(page.locator(".daysCard .bar")).to_have_count(4)
     page.locator(".daysCard .bar").nth(2).focus()
@@ -448,7 +454,10 @@ def dashboard_shows_profit(page, home, out):
 
     t = data["totals"]
     asked = t["sold"] + t["lost_units"] + t["passed_units"]
+    page.locator('[data-action="part:buyers"]').click()
+    expect(page.locator('[data-action="part:buyers"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#demandChart .lead")).to_contain_text(f"{t['sold']} из {asked} кг")
+    page.locator('[data-action="part:main"]').click()
     spent = page.locator("#moneyChart .parts li")
     expect(page.locator("#moneyChart .hole b")).to_have_text(money(t["revenue"]))
     for name, key in (("Закупочная цена", "cost_of_sales"), ("Аренда", "rent"), ("Налог", "tax"),
@@ -464,6 +473,7 @@ def dashboard_shows_profit(page, home, out):
         expect(points.last.locator(".tip")).to_contain_text(money(value))
     expect(points.first.locator(".tip")).to_contain_text("ещё закрыта")
 
+    page.locator('[data-action="part:buyers"]').click()
     gone = page.locator(".goneList tbody tr")
     expect(gone).to_have_count(len(data["gone"]))
     first = data["gone"][0]
@@ -474,6 +484,7 @@ def dashboard_shows_profit(page, home, out):
         page.set_viewport_size({"width": width, "height": 844})
         if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
             raise AssertionError(f"Дашборд шире экрана при {width} px")
+    page.locator('[data-action="part:main"]').click()
     page.locator('[data-action="store:2"]').click()
     expect(page.locator("#productsChart .hole")).to_be_visible()
     expect(page.locator("#storesChart")).to_have_count(0)
@@ -497,8 +508,9 @@ def new_game_from_button(page, home, out):
     expect(page.locator("h1")).to_contain_text("У реки")
     page.locator('nav [data-action="tab:report"]').click()
     expect(page.locator(".tiles")).to_be_visible()
-    button = page.locator('header [data-action="restart"]')
+    menu, button = page.locator('header [data-action="menu"]'), page.locator('#dialog [data-action="restart"]')
     before = page.request.get(home + "/api/state").json()
+    menu.click()
     button.click()
     expect(page.locator("#dialog")).to_contain_text("День 10")
     page.keyboard.press("Escape")
@@ -506,15 +518,16 @@ def new_game_from_button(page, home, out):
         raise AssertionError("Отмена изменила партию")
     for width in (320, 390, 1280):
         page.set_viewport_size({"width": width, "height": 844})
-        box = button.bounding_box()
+        box = menu.bounding_box()
         if box["x"] < 0 or box["x"] + box["width"] > width:
-            raise AssertionError(f"Кнопка новой игры за экраном при {width} px")
+            raise AssertionError(f"Меню за экраном при {width} px")
+    menu.click()
     button.click()
     page.locator("#dialog [type=submit]").click()
     expect(page.locator("#toast")).to_contain_text("Прежняя партия сохранена в файле")
     expect(page.locator("h1")).to_contain_text("Ларёк «У парка»")
     expect(page.locator(".day")).to_contain_text("День 1")
-    expect(page.locator(".cash .amount")).to_have_text("19\u00a0660 ₽")
+    expect(page.locator(".cash .amount")).to_have_text("17\u00a0560 ₽")
     expect(page.locator(".stores")).to_have_count(0)
     page.locator(".order [data-action=sell]").click()
     expect(page.locator(".queue b")).to_have_text("11")
@@ -526,6 +539,7 @@ def forecast_fills_order(page, home, out):
     """Заказ заполнен по прогнозу сервера, правки игрока можно вернуть, план точки открывается из отчёта."""
     prepare(page, home, NETWORK + [("sell", {"store": 2})] * 8)
     page.locator('nav [data-action="tab:report"]').click()
+    page.locator('[data-action="part:buyers"]').click()
     page.locator('[data-action="planStore:2"]').click()
     expect(page.locator("h1")).to_contain_text("Закупки")
     expect(page.locator('[data-action="store:2"]')).to_have_attribute("aria-pressed", "true")
@@ -569,7 +583,7 @@ def branch_opens_tomorrow(page, home, out):
 
 def debt_is_visible_and_payable(page, home, out):
     """На аренду не хватило денег: виден долг, расширение закрыто, владелец может помочь."""
-    prepare(page, home, [("buy", {"sku": "grape", "qty": 100}), ("buy", {"sku": "apple", "qty": 5})]
+    prepare(page, home, [("buy", {"sku": "grape", "qty": 88}), ("buy", {"sku": "apple", "qty": 7})]
             + [("skip", {})] * 12)
     expect(page.locator(".due")).to_contain_text("800 ₽")
     page.locator('.order [data-action="tomorrow"]').click()
@@ -601,10 +615,128 @@ def old_server_is_named(page, home, out):
     expect(page.locator(".order")).to_be_visible()
 
 
+def first_days_teach_step_by_step(page, home, out):
+    """День 1 — только продажи, день 2 — заказ, день 3 — всё остальное. Товара первого дня хватает всем."""
+    guide, queue = page.locator(".guide"), page.locator(".queue b")
+    tab = lambda name: page.locator(f'nav [data-action="tab:{name}"]')
+
+    def serve_all():
+        for left in range(int(queue.inner_text()) - 1, -1, -1):
+            page.locator(".order [data-action=sell]").click()
+            expect(queue).to_have_text(str(left))
+        page.locator(".order [data-action=tomorrow]").click()
+        page.locator("#dialog [type=submit]").click()
+
+    page.goto(home)
+    expect(guide).to_contain_text("я Мандарик")
+    expect(page.locator(".order [data-action=sell].spot")).to_have_count(1)
+    expect(page.locator("nav")).to_have_count(0)
+    for hidden in ("buy:apple", "simulate", "auto", "grow", "tab:supply"):
+        expect(page.locator(f'[data-action="{hidden}"]')).to_have_count(0)
+    serve_all()
+    # Второй день: появилась только закупка. Помощник ведёт к ней и подсвечивает заказ.
+    expect(page.locator(".recap h2")).to_have_text("Итоги: день 1")
+    expect(page.locator(".recap")).to_contain_text("Никто не ушёл с пустыми руками")
+    expect(page.locator("nav button")).to_have_count(2)
+    expect(page.locator('[data-action="auto"]')).to_have_count(0)
+    guide.locator('[data-action="tab:supply"]').click()
+    expect(page.locator('main [data-action="order"].spot')).to_have_count(1)
+    page.locator('main [data-action="order"]').click()
+    expect(guide).to_contain_text("приедет утром")
+    serve_all()
+    expect(page.locator(".recap")).to_contain_text("Никто не ушёл с пустыми руками")
+    # Третий день: открыто всё, помощник предлагает автозаказ.
+    expect(page.locator("nav button")).to_have_count(4)
+    expect(page.locator('[data-action="simulate"]')).to_be_visible()
+    guide.locator('[data-action="auto"]').click()
+    page.locator("#dialog [type=submit]").click()
+    expect(guide).to_contain_text("заказывает сама")
+    # Обучение можно пропустить, выбор переживает перезагрузку, вернуть подсказки можно из меню.
+    page.locator('.guide [data-action="guideOff"]').click()
+    expect(guide).to_have_count(0)
+    page.reload()
+    expect(tab("journal")).to_be_visible()
+    expect(guide).to_have_count(0)
+    page.locator('header [data-action="menu"]').click()
+    page.locator('#dialog [data-action="guideOn"]').click()
+    expect(guide).to_be_visible()
+
+
+def lens_explains_without_acting(page, home, out):
+    """Режим «Что это?» объясняет части экрана и ничего не продаёт, пока включён."""
+    prepare(page, home, [("advance", {"days": 3})])
+    lens, card = page.locator('header [data-action="lens"]'), page.locator("#lens")
+    before = page.request.get(home + "/api/state").json()
+    lens.click()
+    expect(card).to_contain_text("Ничего не купится")
+    page.locator(".order .orange").click()
+    expect(card).to_contain_text("Берёт заказ целиком")
+    page.locator('[data-action="crate:apple"]').click()
+    expect(card).to_contain_text("Ящик на прилавке")
+    page.locator('main [data-action="auto"]').click()
+    expect(card).to_contain_text("Автозаказ")
+    page.locator('main [data-action="tomorrow"]').first.click()
+    page.locator(".cash").focus()
+    page.keyboard.press("Enter")
+    expect(card).to_contain_text("Деньги этой точки")
+    expect(page.locator("#dialog")).not_to_be_visible()
+    if page.request.get(home + "/api/state").json() != before:
+        raise AssertionError("Режим подсказок изменил партию")
+    # Каждая часть, у которой есть рамка, знает своё объяснение. Вкладки переключаются как обычно.
+    for tab in ("shop", "supply", "report", "journal"):
+        page.locator(f'nav [data-action="tab:{tab}"]').click()
+        if tab == "report":
+            expect(page.locator(".tiles")).to_be_visible()
+        parts = page.locator("[data-hint]:visible")
+        for i in range(parts.count()):
+            parts.nth(i).focus()
+            page.keyboard.press("Enter")
+            expect(card.locator("b")).not_to_have_text("Что это?")
+    for width in (320, 1280):
+        page.set_viewport_size({"width": width, "height": 700})
+        box = card.bounding_box()
+        if box["x"] < 0 or box["x"] + box["width"] > width:
+            raise AssertionError(f"Объяснение за экраном при {width} px")
+    page.keyboard.press("Escape")
+    expect(card).to_be_empty()
+    expect(lens).to_have_attribute("aria-pressed", "false")
+    page.locator('nav [data-action="tab:shop"]').click()
+    page.locator(".order .plain").click()
+    expect(page.locator(".queue b")).to_have_text("11")
+
+
+def crate_fills_to_the_mark(page, home, out):
+    """Ящик закупки складывается из остатка, товара в пути и заказа. Кнопки меняют число и сумму."""
+    prepare(page, home, [("advance", {"days": 1}), ("buy", {"sku": "apple", "qty": 2})])
+    page.locator('nav [data-action="tab:supply"]').click()
+    state = page.request.get(home + "/api/state").json()
+    planned = {x["sku"]: x["units"] for x in state["plan"]["lines"]}
+    for p in state["stock"]:
+        row = page.locator(f'tr[data-sku="{p["sku"]}"]')
+        units = planned[p["sku"]]
+        for name, amount in (("left", p["evening"]), ("road", p["coming"]), ("mine", units)):
+            expect(row.locator(f"i.{name}")).to_have_count(1 if amount > 0 else 0)
+        # План доводит ящик ровно до пунктира.
+        if units and p["evening"] + p["coming"] + units != p["target"]:
+            raise AssertionError(f"{p['sku']}: план не доходит до черты")
+        expect(row.locator(".crateBar em")).to_have_text(str(p["target"]))
+    orange, cost = page.locator('.orderQty[name="orange"]'), state["stock"][0]["cost"]
+    page.locator('[data-action="more:orange"]').click()
+    expect(orange).to_have_value(str(planned["orange"] + 1))
+    expect(page.locator('tr[data-sku="orange"] .lineSum')).to_have_text(
+        f"{(planned['orange'] + 1) * cost:,} ₽".replace(",", "\u00a0"))
+    orange.fill("0")
+    page.locator('[data-action="less:orange"]').click()
+    expect(orange).to_have_value("0")
+    expect(page.locator('tr[data-sku="orange"] i.mine')).to_have_count(0)
+
+
 CHECKS = (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
           stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
           automation_starts_from_button, order_and_day_report, dashboard_shows_profit, new_game_from_button, forecast_fills_order,
-          branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named)
+          branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named,
+          first_days_teach_step_by_step, lens_explains_without_acting, crate_fills_to_the_mark)
+LEARNING = (first_days_teach_step_by_step, lens_explains_without_acting)
 
 
 def run_checks(browser, out=None, checks=CHECKS):
@@ -612,6 +744,8 @@ def run_checks(browser, out=None, checks=CHECKS):
     for check in checks:
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
+            if check not in LEARNING:
+                context.add_init_script(NO_GUIDE)
             try:
                 check(context.new_page(), home, out)
                 print("OK", check.__name__, flush=True)

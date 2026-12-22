@@ -96,12 +96,12 @@ class Game(unittest.TestCase):
         return self.api.get("/api/report", params=params).json()
 
     def test_order_counts_the_rest_of_today(self):
-        orange, plan = self.state()["stock"][0], self.state()["plan"]["lines"][0]
-        # В очереди весь дневной спрос, 6 кг. Из 12 останется 6, на утро нужно 12.
-        self.assertEqual((orange["evening"], orange["goal"], plan["units"]), (6, 12, 6))
+        grape, plan = self.state()["stock"][3], self.state()["plan"]["lines"][3]
+        # В очереди весь дневной спрос, 4 кг. Из 6 останется 2, на утро нужно 9.
+        self.assertEqual((grape["evening"], grape["goal"], plan["units"]), (2, 9, 7))
         for _ in range(12):
             s = self.act("skip")
-        self.assertEqual((s["stock"][0]["evening"], s["plan"]["lines"][0]["units"]), (12, 0))
+        self.assertEqual((s["stock"][3]["evening"], s["plan"]["lines"][3]["units"]), (6, 3))
 
     def test_recommended_order_equals_automatic_one(self):
         lines = {x["sku"]: x["units"] for x in self.state()["plan"]["lines"] if x["units"]}

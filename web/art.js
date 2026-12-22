@@ -102,6 +102,13 @@ export function pixel(name, width=30) {
     c.width=c.height=portrait?22:16
     const ctx=c.getContext('2d')
     if(portrait) person(ctx,10,34,name)
+    else if(name==='guide'){
+      // Мандарик: тот же мандарин с лицом.
+      icon(ctx,'orange',1,1)
+      for(const x of [5,10])rect(ctx,x,6,1,3,'#3a2418')
+      for(const x of [6,9])rect(ctx,x,10,1,1,'#7a2e12')
+      rect(ctx,7,11,2,1,'#7a2e12');rect(ctx,3,9,2,1,'#ff5d4a');rect(ctx,11,9,2,1,'#ff5d4a')
+    }
     else icon(ctx,name,1,1)
     cache[name]=c.toDataURL()
   }
@@ -175,6 +182,13 @@ function drawVan(cargo,shadow) {
   if(cargo.length<3)cargo.forEach((sku,i)=>icon(c,sku,(cargo.length>1?18:23)+18*i,77))
   else cargo.forEach((sku,i)=>icon(c,sku,19+12*(i%3),(cargo.length>3?77:82)+10*Math.floor(i/3),small))
   return canvas
+}
+// Места ящиков на прилавке. По ним рисуем товар и вешаем ценники поверх сцены.
+const shopfront=level=>level>1?{x:83,w:154}:{x:103,w:114}
+export function crateSpots(level) {
+  const {x,w}=shopfront(level)
+  return level>1?[[x+7,72],[x+35,72],[x+w-61,72],[x+w-33,72],[x+5,96],[x+w-27,96]]:
+    [[x+7,72],[x+w-33,72],[x-4,96],[x+w-25,96]]
 }
 function road(c,front,level,branch,stock) {
   const b=(...args)=>rect(c,...args)
@@ -276,7 +290,7 @@ function road(c,front,level,branch,stock) {
   // Дальше передний план: фургон проезжает между ним и парком.
   c=front
   // Крыша, фасад и окна
-  const shop=level>1, x=shop?83:103, w=shop?154:114, mid=x+w/2
+  const shop=level>1, {x,w}=shopfront(level), mid=x+w/2
   const shade=branch?'#166562':'#ac4027', stripe=branch?'#29a086':'#f65d2e'
   b(x-11,103,w+21,9,branch?'#98a0b0':'#c38d61');b(x-4,109,w+7,5,branch?'#b4bac7':'#dfab71')
   b(x,38,w,68,'#7b4128');b(x+3,40,w-6,64,'#d98340')
@@ -321,8 +335,7 @@ function road(c,front,level,branch,stock) {
     b(cx+1,cy+4,3,10,'#f5bb6c');b(cx+22,cy+4,3,10,'#f5bb6c')
   }
   // У каждого товара свой ящик. Порядок мест совпадает с порядком строк на складе.
-  const places=shop?[[x+7,72],[x+35,72],[x+w-61,72],[x+w-33,72],[x+5,96],[x+w-27,96]]:
-    [[x+7,72],[x+w-33,72],[x-4,96],[x+w-25,96]]
+  const places=crateSpots(level)
   stock.forEach((p,i)=>crate(...places[i],p))
   b(mid-10,87,24,17,'#f2b969');b(mid-9,88,22,15,'#2d5c4a');icon(c,'orange',mid-5,89)
   if(branch)for(const x of [0,336]){
