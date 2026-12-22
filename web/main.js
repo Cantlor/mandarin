@@ -1,4 +1,4 @@
-import {street,pixel,deliver} from './art.js'
+import {street,town,pixel,deliver} from './art.js'
 import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.js'
 
 const $=sel=>document.querySelector(sel)
@@ -46,8 +46,8 @@ function setBusy(value){
   clearTimeout(busyTimer)
   if(value)busyTimer=setTimeout(()=>document.body.classList.add('busy'),300)
   else document.body.classList.remove('busy')
-  const branch=$('#branch')
-  if(branch)branch.disabled=value
+  // Настоящий disabled отнял бы фокус у нажатой кнопки. Сам щелчок отсекает проверка busy.
+  document.querySelectorAll('.stores button,.pin').forEach(el=>el.setAttribute('aria-disabled',value))
 }
 async function load(){
   const token=++viewToken
@@ -99,7 +99,8 @@ function toolbar(){
   const where=state.level===1?'Ларёк':'Магазин'
   const title={shop:where+' «'+state.store.name+'»',journal:'Журнал операций',chart:'Прогноз спроса'}[tab]
   const switcher=state.stores.length>1?
-    `<select id="branch" aria-label="Выбрать точку">${state.stores.map(s=>`<option value="${s.id}" ${sid===s.id?'selected':''}>${s.name}</option>`).join('')}</select>`:''
+    `<div class="stores" role="group" aria-label="Точка сети">${state.stores.map(s=>btn('store:'+s.id,s.name,
+      sid===s.id?'active':'',`aria-pressed="${sid===s.id}"`)).join('')}</div>`:''
   const level=state.level===3?'Сеть · 2 точки':'Уровень '+state.level
   return `<div class="toolbar">
     <div class="heading"><h1>${title}</h1>${tab==='shop'?`<span class="tag level">${level}</span>`:''}${switcher}</div>
@@ -134,10 +135,7 @@ function cashCard(){
 }
 function goal(){
   const g=state.growth, s=state.store
-  if(!g)return `<section class="card goal"><div class="goalTitle">${ic('flag')} Своя сеть</div>
-    <h2>Две точки открыты</h2>
-    ${state.stores.map(x=>pair('Касса «'+x.name+'»',money(x.cash))).join('')}
-    ${btn('switch','Перейти в другую точку '+ic('arrow'),'wide')}</section>`
+  if(!g)return ''
   const cost=g.fee+g.capital, can=s.served>=g.goal&&s.cash>=cost
   return `<section class="card goal">
     <div class="goalTitle">${ic('flag',17)} Следующая цель</div>
@@ -145,6 +143,16 @@ function goal(){
     ${pair('Покупатели',num(s.served)+' / '+g.goal)}${progress(s.served,g.goal)}
     ${pair('Нужно в кассе',money(cost)+(s.cash>=cost?ic('check',16):''))}
     ${btn('grow',can?'Расширить бизнес '+ic('arrow'):'Условия и возможности '+ic('right',16),can?'wide green':'more')}</section>`
+}
+function townCard(){
+  const network=state.stores.length>1
+  const pins=[[1,'У парка'],[2,'У реки']].map(([id,name])=>state.stores.some(s=>s.id===id)?
+    btn('place:'+id,ic('pin',14)+name,`pin pin${id} ${sid===id?'active':''}`,`aria-pressed="${sid===id}" aria-label="${name}, на карте"`):
+    `<span class="pin pin${id} future">Будущий филиал</span>`).join('')
+  return `<section class="card town ${network?'network':''}">
+    <div class="between"><h2>Городок</h2><span class="tag">${network?'2 точки':'1 точка'}</span></div>
+    <div class="map"><canvas width="184" height="100" role="img" aria-label="Карта городка: парк слева, река справа"></canvas>${pins}</div>
+    ${network?`<div class="tills">${state.stores.map(x=>pair('Касса «'+x.name+'»',money(x.cash))).join('')}</div>`:''}</section>`
 }
 function recent(){
   return `<section class="card recent">
@@ -193,9 +201,10 @@ function render(){
           <div class="queue">${ic('people',16)} В очереди <b>${state.queue}</b></div>
         </div>${orderCard()}</section>
       ${inventory()}</div>
-      <aside class="column">${cashCard()}${goal()}${recent()}</aside>
+      <aside class="column">${cashCard()}${goal()}${townCard()}${recent()}</aside>
       </div>`
-    street($('canvas'),state)
+    street($('.scene canvas'),state)
+    town($('.map canvas'),state.level)
     $('#productFilter').value=productFilter
     productRows()
   }else if(tab==='journal'){
@@ -469,6 +478,7 @@ document.addEventListener('click',e=>{
     case 'retry': load();break
     case 'tab': tab=key;resetFilters();render();window.scrollTo(0,0);break
     case 'switch':changeStore(3-sid);break
+    case 'store':case 'place':if(Number(key)!==sid)changeStore(Number(key));break
     case 'sell':case 'skip':act(name);break
     case 'audit':reconcile();break
     case 'clear':resetFilters();render();break
@@ -498,7 +508,6 @@ document.addEventListener('input',({target:t})=>{
 })
 document.addEventListener('change',({target:t})=>{
   if(t.id==='productFilter'){productFilter=t.value;productRows()}
-  if(t.id==='branch')changeStore(Number(t.value))
   if(['start','end','kind'].includes(t.id)){
     from=Number($('#start').value)
     to=Number($('#end').value)||-1

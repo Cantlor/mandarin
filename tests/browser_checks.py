@@ -1,4 +1,4 @@
-"""Восемь проверок интерфейса в настоящем браузере на временных базах."""
+"""Девять проверок интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,7 +66,7 @@ NETWORK = [
 def store_during_sale(page, home, out):
     prepare(page, home, NETWORK)
     sell = page.locator(".order [data-action=sell]")
-    branch = page.locator("#branch")
+    branch = page.locator('[data-action="store:2"]')
     expect(sell).to_have_text("Продать за 260 ₽")
     # Сервер уже провёл продажу. Проверяем доступность выбора до доставки ответа.
     locked = []
@@ -84,7 +84,7 @@ def store_during_sale(page, home, out):
     if locked != [True]:
         raise AssertionError("Смена точки доступна во время продажи")
     expect(branch).to_be_enabled()
-    expect(branch).to_have_value("1")
+    expect(page.locator('[data-action="store:1"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("h1")).to_contain_text("У парка")
     expect(sell).to_have_text("Продать за 130 ₽")
     with page.expect_response("**/api/sell") as sale:
@@ -94,7 +94,7 @@ def store_during_sale(page, home, out):
     if (row["store"], row["sku"], row["units"], row["amount"]) != (1, "grape", 2, 130):
         raise AssertionError("Проведён другой чек")
     expect(page.locator(".queue b")).to_have_text("22")
-    branch.select_option("2")
+    branch.click()
     expect(page.locator("h1")).to_contain_text("У реки")
     expect(page.locator(".cash .amount")).to_have_text("716 ₽")
     expect(sell).to_have_text("Продать за 316 ₽")
@@ -102,14 +102,14 @@ def store_during_sale(page, home, out):
 
 def audit_after_another_tab(page, home, out):
     prepare(page, home, NETWORK)
-    page.locator("#branch").select_option("2")
+    page.locator('[data-action="store:2"]').click()
     expect(page.locator("h1")).to_contain_text("У реки")
     page.locator('nav [data-action="tab:journal"]').click()
     count = page.locator(".figures .metric b").first
     expect(count).to_have_text("7")
     other = page.context.new_page()
     other.goto(home)
-    other.locator("#branch").select_option("2")
+    other.locator('[data-action="store:2"]').click()
     expect(other.locator("h1")).to_contain_text("У реки")
     other.locator(".order [data-action=sell]").click()
     expect(other.locator(".queue b")).to_have_text("23")
@@ -180,7 +180,7 @@ CRATES = {
 def pixels(page, areas):
     """Сколько точек заданного цвета нарисовано в каждом прямоугольнике самого Canvas."""
     return page.evaluate("""areas => {
-        const c = document.querySelector("canvas").getContext("2d")
+        const c = document.querySelector(".scene canvas").getContext("2d")
         return areas.map(([x, y, w, h, color]) => {
             const data = c.getImageData(x, y, w, h).data
             let n = 0
@@ -197,7 +197,7 @@ def crate_pixels(page, level):
 
 def stock_in_crates(page, home, out):
     prepare(page, home, [])
-    canvas = page.locator("canvas")
+    canvas = page.locator(".scene canvas")
     expect(canvas).to_have_attribute(
         "aria-label", "Фруктовая лавка. В ящиках: мандарины 14, яблоки 12, груши 8, виноград 9")
     start = crate_pixels(page, 1)
@@ -281,10 +281,44 @@ def wait_cursor_only_when_slow(page, home, out):
     expect(waiting).to_have_count(0)
 
 
+def town_map_and_scenes(page, home, out):
+    """Обе точки видны сразу и на карте, а за прилавком у них разные места."""
+    prepare(page, home, [])
+    expect(page.locator(".town .future")).to_have_text("Будущий филиал")
+    expect(page.locator(".stores")).to_have_count(0)
+    prepare(page, home, NETWORK)
+    # Фон без лавки, фургона и очереди: левый и правый край сцены.
+    read = """() => {
+        const c = document.querySelector(".scene canvas").getContext("2d")
+        return [[0, 24, 80, 42], [262, 24, 122, 54]].flatMap(a => [...c.getImageData(...a).data])
+    }"""
+    park = page.evaluate(read)
+    page.locator('.map [data-action="place:2"]').click()
+    expect(page.locator("h1")).to_contain_text("У реки")
+    expect(page.locator('.map [data-action="place:2"]:focus')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-action="store:2"]')).to_have_attribute("aria-pressed", "true")
+    river = page.evaluate(read)
+    changed = sum(park[i:i + 3] != river[i:i + 3] for i in range(0, len(park), 4)) / (len(park) / 4)
+    if changed < 0.9:
+        raise AssertionError(f"Фон второй точки отличается только на {changed:.0%}")
+    for width in (320, 390, 768, 941, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        area, first, second = (page.locator(x).bounding_box() for x in (".map", ".pin1", ".pin2"))
+        for pin in (first, second):
+            if pin["x"] < area["x"] or pin["x"] + pin["width"] > area["x"] + area["width"]:
+                raise AssertionError(f"Отметка выходит за карту при {width} px")
+        if first["x"] + first["width"] > second["x"] and first["y"] + first["height"] > second["y"]:
+            raise AssertionError(f"Отметки перекрываются при {width} px")
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            raise AssertionError(f"Страница шире экрана при {width} px")
+    page.locator('[data-action="store:1"]').click()
+    expect(page.locator("h1")).to_contain_text("У парка")
+
+
 def run_checks(browser, out=None):
     failed = []
     for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
-                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow):
+                  stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -296,7 +330,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 8 of 8.")
+    print("Browser checks passed: 9 of 9.")
 
 
 if __name__ == "__main__":

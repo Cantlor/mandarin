@@ -85,6 +85,21 @@ aside>.card{padding:21px 23px}
 .metric b{font-size:19px;letter-spacing:-.5px}
 .cashFigures>.metric+.metric{border-left:1px solid var(--edge);padding-left:18px}
 .positive{color:#1c774f}.negative{color:var(--red)}.muted,small{color:var(--muted)}
+.stores{display:flex;gap:4px;padding:4px;border:1px solid var(--edge);border-radius:13px;background:#ecefe5}
+.stores button{min-height:34px;border-color:transparent;background:none;color:var(--muted);border-radius:9px}
+.stores .active,.stores .active:hover{background:var(--paper);color:var(--accent);box-shadow:0 1px 3px #192a2026}
+aside>.card.town{padding:0;overflow:hidden}
+.town .between{padding:15px 23px 12px}
+.map{position:relative}
+.map canvas{display:block;width:100%}
+.pin{position:absolute;transform:translate(-50%,-100%);min-height:30px;padding:0 9px;gap:4px;font-size:12px;border-radius:9px;background:#fffef4;border:1px solid #cdd8ca;box-shadow:0 2px 0 #192a2033}
+.pin:active:not(:disabled){transform:translate(-50%,-97%)}
+.pin.active,.pin.active:hover{background:var(--accent);border-color:var(--accent);color:#fff}
+.pin1{left:30%;top:33%;transform:translate(-50%,0)}
+.pin1:active:not(:disabled){transform:translate(-50%,2px)}
+.pin2{left:58.7%;top:64%}
+.future{display:flex;align-items:center;font-weight:700;color:var(--muted);background:#fffef4d9;border-style:dashed}
+.tills{padding:9px 23px 13px}
 .goal{background:#fffae9;border-color:#ebe1bd}
 .goalTitle{color:#936018;gap:7px;font-weight:700;font-size:13px}
 .goalTitle svg{fill:#ffcc5e}
@@ -219,7 +234,8 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
   .layout{display:grid;grid-template-columns:1fr 1fr}
   .counter,.inventory,.recent{grid-column:1/-1}
   .inventory{grid-row:3}
-  .cash,.goal{grid-row:2}
+  .cash,.goal,.network{grid-row:2}
+  .town:not(.network)+.recent{grid-column:auto}
   .price{display:inline}
   .order{padding:18px 22px}
   .amount{margin:10px 0 20px}
@@ -278,7 +294,7 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
   .cashTitle{font-size:14px}
   .amount{font-size:29px;letter-spacing:-1px;margin:0}
   .cashFigures{grid-column:1/-1;margin-top:11px;padding-top:10px}
-  .goal{grid-row:4}
+  .goal,.network{grid-row:4}
   .queue{padding:4px 8px;top:7px;left:7px;gap:5px;border-radius:8px;font-size:0}
   .queue svg{margin-right:-4px}
   .queue b{font-size:12px}
