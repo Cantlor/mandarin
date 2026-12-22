@@ -12,7 +12,7 @@ from app import create_app
 class NetworkReport(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "report.sqlite3"
-        self.api = self.enterContext(TestClient(create_app(self.path)))
+        self.api = self.enterContext(TestClient(create_app(self.path), base_url="http://127.0.0.1"))
 
     def state(self, store=1):
         return self.api.get("/api/state", params={"store": store}).json()

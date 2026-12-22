@@ -13,7 +13,7 @@ class Shop(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "preview.sqlite3"
-        self.api = self.enterContext(TestClient(create_app(self.path)))
+        self.api = self.enterContext(TestClient(create_app(self.path), base_url="http://127.0.0.1"))
 
     def state(self, store=1):
         return self.api.get("/api/state", params={"store": store}).json()

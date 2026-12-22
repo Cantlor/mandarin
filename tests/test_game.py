@@ -16,7 +16,7 @@ class Market(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "test.sqlite3"
-        self.client = self.enterContext(TestClient(create_app(self.path)))
+        self.client = self.enterContext(TestClient(create_app(self.path), base_url="http://127.0.0.1"))
 
     def state(self, store=1):
         return self.client.get("/api/state", params={"store": store}).json()
@@ -143,7 +143,7 @@ class Market(unittest.TestCase):
         self.act("advance", days=2)
         original = self.act("sell")
         # Новый экземпляр приложения заново выполняет инициализацию той же базы.
-        with TestClient(create_app(self.path)) as another:
+        with TestClient(create_app(self.path), base_url="http://127.0.0.1") as another:
             self.assertEqual(another.get("/api/state").json(), original)
 
     def test_filters_search_and_aggregate(self):
@@ -222,7 +222,7 @@ class Market(unittest.TestCase):
             src.backup(dst)
             old = src.execute("SELECT * FROM ledger ORDER BY id").fetchall()
 
-        with TestClient(create_app(other)) as second:
+        with TestClient(create_app(other), base_url="http://127.0.0.1") as second:
             command = {"store": 1, "revision": before["revision"]}
             reset = second.post("/api/adaptation/reset", json=command).raise_for_status().json()["state"]
             self.assertEqual(reset["store"], before["store"])

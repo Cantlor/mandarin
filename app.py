@@ -17,6 +17,8 @@ from game import Game, RuleError, initialize, transaction
 from reports import audit, overview, report, snapshot
 
 ROOT = Path(__file__).resolve().parent
+# Самая длинная команда, заказ на 20 товаров, занимает меньше килобайта.
+MAX_BODY = 16 * 1024
 
 
 class Action(BaseModel):
@@ -66,6 +68,23 @@ def automation_note(game, before):
     return note
 
 
+def refusal(request):
+    """Почему команду нельзя принять. Проверяем заголовки до чтения тела."""
+    headers = request.headers
+    own = f"{request.url.scheme}://{headers.get('host', '')}"
+    if (headers.get("content-type", "").split(";")[0] != "application/json"
+            or headers.get("sec-fetch-site") in ("cross-site", "same-site")
+            or headers.get("origin", own) != own):
+        return JSONResponse({"detail": "Откройте игру в той же вкладке."}, 403)
+    size = headers.get("content-length", "")
+    if "transfer-encoding" in headers or not (size.isascii() and size.isdigit()):
+        return JSONResponse({"detail": "Укажите размер запроса в Content-Length."}, 411)
+    # Длину строки проверяем до int: слишком длинное число Python не преобразует.
+    if len(size) > 9 or int(size) > MAX_BODY:
+        return JSONResponse({"detail": "Запрос слишком большой."}, 413)
+    return None
+
+
 def create_app(path):
     @asynccontextmanager
     async def lifespan(_):
@@ -73,16 +92,13 @@ def create_app(path):
         yield
 
     api = FastAPI(title="Мандарин", version="1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
-    api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @api.middleware("http")
     async def local_requests(request: Request, call_next):
-        if request.method == "POST" and (
-            request.headers.get("content-type", "").split(";")[0] != "application/json"
-            or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
-        ):
-            return JSONResponse({"detail": "Откройте игру в той же вкладке."}, 403)
-        response = await call_next(request)
+        response = refusal(request) if request.method == "POST" else None
+        if response is None:
+            response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (

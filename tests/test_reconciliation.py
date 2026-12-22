@@ -12,7 +12,7 @@ class ReconciliationTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / 'example.sqlite3'
-        self.api = self.enterContext(TestClient(create_app(self.path)))
+        self.api = self.enterContext(TestClient(create_app(self.path), base_url="http://127.0.0.1"))
         self.revision = 0
 
     def command(self, action, store=1, **options):
