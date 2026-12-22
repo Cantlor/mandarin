@@ -75,12 +75,12 @@ def create_app(path):
         return JSONResponse({"detail": "Проверьте поля формы и допустимый диапазон."}, 422)
 
     @api.get("/api/state")
-    def state(store: int = 1):
+    def state(store: int = Query(1, ge=1, le=2)):
         with transaction(path) as db:
             return snapshot(Game(db), store)
 
     @api.get("/api/ledger")
-    def journal(store: int = 1, start: int = Query(1, ge=1, le=10**9),
+    def journal(store: int = Query(1, ge=1, le=2), start: int = Query(1, ge=1, le=10**9),
                 end: int | None = Query(None, ge=1, le=10**9), kind: str = "",
                 q: str = Query("", max_length=70), page: int = Query(1, ge=1, le=10**9)):
         with transaction(path) as db:
@@ -89,7 +89,7 @@ def create_app(path):
             return report(game, store, start, end or game.day, kind, q, page)
 
     @api.get("/api/audit")
-    def reconcile(store: int = 1):
+    def reconcile(store: int = Query(1, ge=1, le=2)):
         with transaction(path) as db:
             return audit(Game(db), store)
 

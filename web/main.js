@@ -1,0 +1,394 @@
+import {street,pixel} from './art.js'
+import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.js'
+
+const $=sel=>document.querySelector(sel)
+const main=$('#main'), modal=$('#dialog')
+let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
+let query='', filter='', page=1, productSearch='', productFilter='all', from=1, to=0
+
+async function request(path,data){
+  const response=await fetch('/api/'+path, data ? {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({store:sid,revision:state.revision,...data})
+  }:{})
+  const result=await response.json().catch(()=>({}))
+  if(!response.ok)throw Object.assign(new Error(result.detail||'Не удалось выполнить запрос.'),{status:response.status})
+  return result
+}
+function notify(text,err=false){
+  const el=$('#toast')
+  clearTimeout(toastTimer)
+  el.textContent=text
+  el.className=err?'show error':'show'
+  toastTimer=setTimeout(()=>el.className='',4400)
+}
+function errorMessage(e){
+  return e.status?e.message:'Нет связи с сервером. Проверьте запуск и обновите страницу.'
+}
+async function load(){
+  try {
+    state=await request('state?store='+sid)
+    render()
+  }catch(e){
+    main.innerHTML=`<div class="notice">${esc(errorMessage(e))} ${btn('retry','Повторить')}</div>`
+  }
+}
+async function act(route,data={}){
+  if(busy)return
+  busy=true
+  document.body.classList.add('busy')
+  const submit=modal.querySelector('button[type=submit]')
+  if(submit){submit.disabled=true;submit.textContent='Выполняем…'}
+  try{
+    const res=await request(route,data)
+    modal.close()
+    state=res.state
+    render()
+    notify(res.message)
+    if(route==='grow'&&state.level===3)show('branch')
+  }catch(e){
+    const message=errorMessage(e)
+    if(e.status===409||!e.status){modal.close();await load()}
+    if(modal.open){
+      $('#modalError').textContent=message
+      if(submit){submit.disabled=false;submit.textContent='Повторить'}
+    }else notify(message,true)
+  }finally{
+    busy=false
+    document.body.classList.remove('busy')
+  }
+}
+function header(){
+  const tabs=[['shop','Прилавок'],['journal','Журнал'],['chart','Спрос']]
+  const wallet=state.stores.reduce((sum,s)=>sum+s.wallet,0)
+  $('#top').innerHTML=`
+    <div class="brand">${pixel('orange',39)}Мандарин</div>
+    <nav aria-label="Разделы">${tabs.map(([key,label])=>btn('tab:'+key,ic(key)+label,
+    tab===key?'nav active':'nav',tab===key?'aria-current="page"':'')).join('')}</nav>
+    <div class="tools">${btn('wallet',ic('wallet')+'<span>Кошелёк</span> '+money(wallet),'wallet')}
+    ${btn('help',ic('help',21),'circle','aria-label="Как играть"')}</div>`
+}
+function toolbar(){
+  const where=state.level===1?'Ларёк':'Магазин'
+  const title={shop:where+' «'+state.store.name+'»',journal:'Журнал операций',chart:'Прогноз спроса'}[tab]
+  const switcher=state.stores.length>1?
+    `<select id="branch" aria-label="Выбрать точку">${state.stores.map(s=>`<option value="${s.id}" ${sid===s.id?'selected':''}>${s.name}</option>`).join('')}</select>`:''
+  const level=state.level===3?'Сеть · 2 точки':'Уровень '+state.level
+  return `<div class="toolbar">
+    <div class="heading"><h1>${title}</h1>${tab==='shop'?`<span class="tag level">${level}</span>`:''}${switcher}</div>
+    <div class="controls"><div class="day">${ic('sun',20)} День ${num(state.day)}</div>
+    ${tab==='shop'?btn('simulate',ic('fast')+'Симуляция')+btn('tomorrow','Завершить день '+ic('arrow'),'green'):''}</div>
+  </div>`
+}
+function orderCard(){
+  const o=state.order
+  if(!o)return `<div class="order"><div class="face">${ic('check',26)}</div>
+    <div class="request"><b>Все обслужены</b><div>Новая очередь появится завтра.</div></div>
+    ${btn('tomorrow','Дальше '+ic('arrow'),'orange')}</div>`
+  const enough=o.available>=o.qty
+  return `<div class="order"><div class="face face${o.avatar}">${pixel(o.avatar,49)}</div>
+    <div class="request"><b>${o.buyer}</b>
+      <div class="need">${pixel(o.sku,23)} ${o.title} <b>× ${o.qty}</b>
+      <span class="price">${enough?'по '+money(o.price):'в наличии '+o.available}</span></div></div>
+    <div class="deal">${btn('skip','Пропустить','plain')}
+    ${enough?btn('sell','Продать за '+money(o.qty*o.price),'orange'):btn('buy:'+o.sku,'Докупить товар','orange')}</div></div>`
+}
+function cashCard(){
+  const d=state.today
+  return `<section class="card cash">
+    <div class="between"><span class="cashTitle">${ic('wallet',19)} Касса</span>
+    ${btn('wallet','Вывести '+ic('up',15),'light mini')}</div>
+    <div class="amount">${money(state.store.cash)}</div>
+    <div class="cashFigures">
+    ${metric('Выручка за день',money(d.revenue),'positive')}
+    ${metric('Расходы за день',money(d.purchases+d.fees),'negative')}
+    </div></section>`
+}
+function goal(){
+  const g=state.growth, s=state.store
+  if(!g)return `<section class="card goal"><div class="goalTitle">${ic('flag')} Своя сеть</div>
+    <h2>Две точки открыты</h2>
+    ${state.stores.map(x=>pair('Касса «'+x.name+'»',money(x.cash))).join('')}
+    ${btn('switch','Перейти в другую точку '+ic('arrow'),'wide')}</section>`
+  const cost=g.fee+g.capital, can=s.served>=g.goal&&s.cash>=cost
+  return `<section class="card goal">
+    <div class="goalTitle">${ic('flag',17)} Следующая цель</div>
+    <h2>${g.title}</h2>
+    ${pair('Покупатели',num(s.served)+' / '+g.goal)}${progress(s.served,g.goal)}
+    ${pair('Нужно в кассе',money(cost)+(s.cash>=cost?ic('check',16):''))}
+    ${btn('grow',can?'Расширить бизнес '+ic('arrow'):'Условия и возможности '+ic('right',16),can?'wide green':'more')}</section>`
+}
+function recent(){
+  return `<section class="card recent">
+    <div class="between"><h2>Операции</h2>${btn('tab:journal','Все '+ic('arrow',15),'link')}</div>
+    ${state.recent.map(r=>`<div class="entry"><div class="square ${tint(r.amount)}">${ic(r.kind==='auto'?'bolt':r.amount>0?'down':r.amount<0?'up':'clock',17)}</div>
+    <div><b>${state.titles[r.kind]}</b><small>${r.title?r.title+' × '+r.units:esc(r.note)}</small></div>
+    <strong class="${tint(r.amount)}">${signed(r.amount)}</strong></div>`).join('')}
+    </section>`
+}
+function inventory(){
+  return `<section class="card inventory">
+    <div class="between invTitle"><h2>Склад</h2>
+    <div class="invTools">
+      <div class="search">${ic('search',17)}<input type="search" id="productSearch" placeholder="Поиск" aria-label="Поиск товаров" value="${esc(productSearch)}"></div>
+      <select id="productFilter" aria-label="Показать товары">
+        <option value="all">Все товары</option><option value="low">Мало товара</option>
+        <option value="empty">Нет на складе</option><option value="stock">В наличии</option>
+      </select>
+      ${btn('auto',ic('bolt',16)+'Автозаказ <i class="toggle"></i>',state.store.auto?'mini auto on':'mini auto','aria-pressed="'+!!state.store.auto+'"')}
+    </div></div>
+    <div class="scroll"><table class="items"><thead><tr><th>Товар</th><th>Остаток</th><th>Закупка</th><th>Продажа</th><th></th></tr></thead>
+    <tbody id="products"></tbody></table></div></section>`
+}
+function productRows(){
+  const rows=state.stock.filter(p=>{
+    const fit={all:true,low:p.qty<=p.low,empty:p.qty===0,stock:p.qty>0}
+    return fit[productFilter]&&p.title.toLowerCase().includes(productSearch.toLowerCase().trim())
+  })
+  $('#products').innerHTML=rows.map(p=>`<tr>
+    <td><div class="fruit">${pixel(p.sku,32)}<b>${p.title}</b></div></td>
+    <td><div class="quantity ${p.qty<=p.low?'warning':''}">${p.qty} шт.${progress(p.qty,p.target)}</div></td>
+    <td>${money(p.cost)}</td><td>${money(p.price)}</td>
+    <td>${btn('buy:'+p.sku,ic('plus',15)+'Закупить','mini','aria-label="Закупить '+p.title+'"')}</td></tr>`).join('')||
+    '<tr><td class="empty" colspan="5">Подходящих товаров нет</td></tr>'
+}
+function render(){
+  viewToken++
+  clearTimeout(searchTimer)
+  header()
+  if(tab==='shop'){
+    main.innerHTML=toolbar()+`<div class="layout">
+      <div class="column"><section class="card counter">
+        <div class="scene">
+          <canvas width="384" height="136" aria-label="Фруктовая лавка и покупатели у прилавка"></canvas>
+          <div class="queue">${ic('people',16)} В очереди <b>${state.queue}</b></div>
+        </div>${orderCard()}</section>
+      ${inventory()}</div>
+      <aside class="column">${cashCard()}${goal()}${recent()}</aside>
+      </div>`
+    street($('canvas'),state)
+    $('#productFilter').value=productFilter
+    productRows()
+  }else if(tab==='journal'){
+    main.innerHTML=toolbar()+journal()
+    $('#kind').value=filter
+    refreshJournal()
+  }else{
+    main.innerHTML=toolbar()+forecast()
+  }
+}
+
+function journal(){
+  const types=Object.entries(state.titles).map(([key,t])=>`<option value="${key}">${t}</option>`).join('')
+  return `<section class="card ledger"><div class="filters">
+    <div class="search">${ic('search',17)}<input type="search" maxlength="70" id="ledgerSearch" aria-label="Поиск записей" placeholder="Товар, имя или номер" value="${esc(query)}"></div>
+    <select id="kind" aria-label="Вид операции"><option value="">Все операции</option>${types}</select>
+    <div class="range">Дни <input id="start" type="number" aria-label="С дня" min="1" max="${state.day}" value="${from}"> — <input id="end" aria-label="По день" type="number" min="1" max="${state.day}" value="${to||state.day}"></div>
+    ${btn('clear','Сбросить','plain')}${btn('audit',ic('shield')+'Сверить всё','green')}</div>
+    <div id="results" aria-live="polite"></div></section>`
+}
+async function refreshJournal(){
+  const token=++viewToken, el=$('#results')
+  const params=new URLSearchParams({store:sid,kind:filter,start:from,end:to||state.day,q:query,page})
+  el.innerHTML='<p class="empty">Читаем записи…</p>'
+  try{
+    const {rows,totals:d,pages,page:current,revision}=await request('ledger?'+params)
+    if(token!==viewToken)return
+    if(revision!==state.revision){await load();return}
+    page=current
+    el.innerHTML=`<div class="figures">
+      ${metric('Записей',num(d.n))}${metric('Выручка',money(d.revenue),'positive')}
+      ${metric('Расходы',money(d.purchases+d.fees),'negative')}${metric('Выведено',money(d.withdrawals))}
+      ${metric('Прибыль',money(d.profit))}${metric('Изменение кассы',signed(d.net))}</div>
+      <p class="caption">Итоги по всем отобранным записям. Расходы включают поставки и расширение. Прибыль учитывает себестоимость проданного товара и плату за расширение.</p>
+      ${rows.length?`<div class="scroll"><table class="transactions"><thead><tr>
+        <th>№</th><th>День</th><th>Операция</th><th>Товар / партия</th><th>Склад, шт.</th>
+        <th>Сумма</th><th>Касса после</th><th>Детали</th></tr></thead>
+        <tbody>${rows.map(r=>`<tr><td>${r.id}</td><td>${r.day}</td>
+        <td><b class="kind k-${r.kind}">${state.titles[r.kind]}</b></td>
+        <td>${r.title?`<div class="fruit">${pixel(r.sku,26)}<div>${r.title}<small>${r.units} × ${money(r.unit_price)}</small></div></div>`:'—'}</td>
+        <td>${r.sku?`${r.stock_after-r.movement} → ${r.stock_after}`:'—'}</td>
+        <td class="${tint(r.amount)}"><b>${signed(r.amount)}</b></td><td>${money(r.cash_after)}</td>
+        <td>${esc(r.note)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="pagination">${btn('prev',ic('left',16)+'Назад','mini',page===1?'disabled':'')}
+      <span>${page} из ${pages}</span>${btn('next','Вперёд '+ic('arrow',16),'mini',page===pages?'disabled':'')}</div>`:
+        '<p class="empty">Нет записей. Измените фильтры или диапазон дней.</p>'}`
+  }catch(e){
+    if(token===viewToken)el.innerHTML=`<p class="empty">${esc(errorMessage(e))} ${btn('journalRetry','Повторить')}</p>`
+  }
+}
+function forecast(){
+  const max=Math.max(12,...state.stock.flatMap(p=>[p.forecast,...p.history.map(h=>h.demand)]))
+  return `<section class="card explanation"><div>
+    <h2>Как меняются закупки</h2>
+    <p>Берём 60% прошлой оценки и 40% запросов за закрытый день. Считаем и отказы. Начальная оценка — ${state.initial} шт. в день.</p>
+    <p>Порог — минимум половина прогноза, цель — полтора прогноза. Округляем вверх и учитываем ваши настройки. Автозаказ <b>${state.store.auto?'включён':'выключен'}</b>.</p>
+    </div><div>${btn('auto',ic('bolt')+'Автозаказ','green')}${btn('reset',ic('reset',16)+'Сбросить прогноз')}</div></section>
+    <div class="forecastGrid">${state.stock.map(p=>{
+      const h=p.history[0], learned=p.samples>0
+      return `<section class="card prediction">
+        <div class="between"><h2 class="fruit">${pixel(p.sku,36)}${p.title}</h2><span class="tag">${num(p.forecast)} шт./день</span></div>
+        <div class="bars">${[['Запросили',h?.demand||0],['Продано',h?.sold||0],['Прогноз',p.forecast]].map(([name,v])=>`<div><span>${name}</span>${progress(v,max)}<b>${num(v)}</b></div>`).join('')}</div>
+        <p class="calc">${learned?`День ${h.day} · ${num(h.previous)} × 0,6 + ${h.demand} × 0,4 → <b>${num(h.forecast)}</b>`:
+        h?'Прогноз сброшен. Выше — факты последнего дня.':'Пока нет закрытых дней. Действует базовый прогноз.'}</p>
+        ${pair('Порог → запас',p.low+' → '+p.target+' шт.')}
+        ${h?`<details><summary>Последние наблюдения</summary>
+          <table><thead><tr><th>День</th><th>Спрос</th><th>Продано</th><th>Прогноз</th></tr></thead>
+          <tbody>${p.history.map(r=>`<tr><td>${r.day}</td><td>${r.demand}</td><td>${r.sold}</td><td>${num(r.forecast)}</td></tr>`).join('')}</tbody></table></details>`:''}
+      </section>`
+    }).join('')}</div>`
+}
+function box(title,body,action='',submit=''){
+  modal.innerHTML=`<div class="between"><h2 id="dialogTitle">${title}</h2>${btn('close',ic('x',21),'circle','aria-label="Закрыть"')}</div>
+    <form data-route="${action}">${body}
+    <div id="modalError" class="negative" role="alert"></div>
+    ${submit?`<button type="submit" class="green wide">${submit}</button>`:''}</form>`
+  if(!modal.open)modal.showModal()
+}
+
+
+function show(name,key){
+  const s=state.store, g=state.growth
+  if(name==='buy'){
+    const p=state.stock.find(p=>p.sku===key)
+    box('Принять поставку',`<div class="fruit big">${pixel(key,40)}<b>${p.title}</b> · ${money(p.cost)} за шт.</div>
+      <input type="hidden" name="sku" value="${key}">
+      ${field('qty','Размер партии, шт.',Math.min(10,Math.max(1,Math.floor(s.cash/p.cost))),1,200)}
+      <div class="summary" id="purchase"></div>`,'buy','Закупить')
+    const input=modal.querySelector('[name=qty]')
+    input.oninput=()=>{
+      const n=Number(input.value), total=n*p.cost
+      $('#purchase').innerHTML=pair('Товар на складе',p.qty+' → '+(p.qty+n)+' шт.')+pair('Сумма заказа',money(total))+
+        pair('Касса после закупки',total>s.cash?`<span class="negative">Не хватает ${money(total-s.cash)}</span>`:money(s.cash-total))
+      modal.querySelector('[type=submit]').disabled=total>s.cash||!input.validity.valid
+    }
+    input.oninput()
+    input.select()
+  }else if(name==='auto'){
+    box('Автозаказ',`<p>Проверяем остатки после продажи, при открытии дня, расширении ассортимента и сохранении правила.</p>
+      <label class="checkbox"><input type="checkbox" name="enabled" ${s.auto?'checked':''}> Включить в точке «${s.name}»</label>
+      <div class="fields">${field('low','Порог, шт.',s.low,0,199)}${field('target','Пополнить до, шт.',s.target,1,200)}</div>
+      <div id="plan" class="summary"></div>
+      <p>Прогноз может поднять оба значения. Если остаток не выше порога, сразу закупаем до цели. Если денег на всю партию нет, пропускаем её и пишем отказ в журнал.</p>`,'auto','Сохранить правило')
+    modal.querySelector('form').oninput=previewAuto
+    previewAuto()
+  }else if(name==='wallet'){
+    const total=state.stores.reduce((a,b)=>a+b.wallet,0)
+    box('Личный кошелёк',`<div class="amount">${money(total)}</div>
+      <p>Здесь деньги, которые вы забрали из бизнеса. Вывод доступен в пределах кассы и накопленной прибыли за вычетом прошлых выводов.</p>
+      <div class="summary">${pair('Касса «'+s.name+'»',money(s.cash))}${pair('Прибыль за всё время',money(s.earned))}
+      ${pair('Уже выведено из этой точки',money(s.wallet))}${pair('Доступно сейчас',money(s.available))}</div>
+      ${s.available?field('amount','Забрать из кассы, ₽',Math.min(100,s.available),1,s.available):'<p>Пока выводить нечего. Обслужите покупателей, чтобы получить прибыль.</p>'}`,
+      'withdraw',s.available?'Забрать себе':'')
+  }else if(name==='grow'&&g){
+    const can=s.served>=g.goal&&s.cash>=g.fee+g.capital
+    box(g.title,`<p>${state.level===1?'В продаже появятся клубника и лимоны. С завтрашнего дня придут 24 покупателя вместо 12. Новые полки нужно заполнить.':'Откроется вторая точка «У реки» со своим складом, кассой и очередью. Правила у точек отдельные.'}</p>
+      <div class="summary">${pair('Обслужено',s.served+' из '+g.goal)}${pair('Плата за расширение',money(g.fee))}
+      ${g.capital?pair('Перевод в новую кассу',money(g.capital)):''}
+      ${pair('Денег в кассе',money(s.cash))}</div>
+      ${can?'':'<p>Для открытия выполните цель по покупателям и накопите нужную сумму.</p>'}`,'grow',can?'Открыть за '+money(g.fee+g.capital):'')
+  }else if(name==='branch'){
+    box('Вторая точка открыта',`<p>У магазина «У реки» уже есть первая партия товара. Автозаказ там выключен. Оба магазина работают в один день.</p>${btn('switch','Открыть «У реки»','green wide')}`)
+  }else if(name==='simulate'||name==='tomorrow'){
+    const many=name==='simulate'
+    box(many?'Симуляция продаж':'Завершить день',`<p>Продавцы обслужат оставшуюся очередь во всех точках. Если товара мало, заказ пропустят целиком. После закрытия обновится прогноз спроса.</p>
+      ${many?field('days','Сколько дней пройти (1–60)',7,1,60):'<input type="hidden" name="days" value="1">'}
+      <div class="summary">${pair('Сейчас','День '+state.day)}${pair('Автозаказ «'+s.name+'»',s.auto?'Включён':'Выключен')}</div>
+      ${!s.auto?`<p>Без пополнения полки могут опустеть. ${btn('auto','Настроить автозаказ','link')}</p>`:''}`,
+      'advance',many?'Запустить симуляцию':'Перейти к дню '+(state.day+1))
+  }else if(name==='reset'){
+    box('Сбросить прогноз?',`<p>Оценка по каждому товару магазина «${s.name}» вернётся к ${state.initial} шт. в день. Правило автозаказа и все операции сохранятся. Запросы текущего дня будут учтены при закрытии.</p>`,'adaptation/reset','Сбросить прогноз')
+  }else if(name==='help'){
+    box('Как играть',`<ol>
+      <li><b>Продайте первую партию.</b> Покупатель берёт весь заказ сразу. Пропуск не меняет кассу.</li>
+      <li><b>Пополните склад.</b> Закупайте вручную или настройте автозаказ. Прогноз меняет порог и объём закупки.</li>
+      <li><b>Завершите день.</b> Оставшуюся очередь обслужат продавцы. Для быстрой игры запустите симуляцию.</li>
+      <li><b>Откройте магазин и филиал.</b> Для этого нужны продажи и деньги в кассе. Вывод в кошелёк уменьшает доступные средства.</li>
+      <li><b>Загляните в журнал.</b> Там можно сверить деньги и остатки. Игра сохраняется автоматически.</li></ol>${btn('close','Понятно','green wide')}`)
+  }
+}
+function previewAuto(){
+  const f=modal.querySelector('form').elements
+  const low=Number(f.low.value), target=Number(f.target.value)
+  $('#plan').innerHTML=low>=target?'Цель должна быть выше порога.':state.stock.map(p=>{
+    const a=Math.max(low,Math.ceil(p.forecast/2)),b=Math.max(target,Math.ceil(1.5*p.forecast),a+1)
+    return pair(p.title,a+' → '+b+' шт.'+(f.enabled.checked&&p.qty<=a?' · '+money((b-p.qty)*p.cost):''))
+  }).join('')
+}
+async function reconcile(){
+  box('Сверка по журналу','<p>Проверяем операции…</p>')
+  try{
+    const a=await request('audit?store='+sid)
+    if(!modal.open)return
+    const d=a.totals
+    box(a.ok?'Итоги сходятся':'Обнаружены расхождения',`<p>«${a.store.name}» · За все дни без фильтров · Записей ${num(d.n)}</p>
+      <div class="summary">${pair('Капитал и переводы',signed(d.funding))}${pair('Выручка',signed(d.revenue))}
+      ${pair('Поставки и расширение',signed(-d.purchases-d.fees))}${pair('Выведено',signed(-d.withdrawals))}
+      <hr>${pair('По журналу / касса',money(d.net)+' / '+money(a.store.cash))}</div>
+      <b>По журналу / в наличии</b><div class="summary">${a.stock.map(p=>pair(p.title,p.expected+' / '+p.actual+' шт.')).join('')}</div>
+      <div class="negative">${a.errors.map(esc).join('<br>')}</div>${btn('close','Готово','wide green')}`)
+  }catch(e){modal.close();notify(errorMessage(e),true)}
+}
+
+function resetFilters(){
+  filter=query=productSearch=''
+  productFilter='all'
+  page=from=1
+  to=0
+}
+async function changeStore(id){
+  modal.close()
+  busy=true
+  try{
+    const data=await request('state?store='+id)
+    sid=id
+    state=data
+    resetFilters()
+    render()
+  }catch(e){notify(errorMessage(e),true);render()}
+  finally{busy=false}
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-action]')
+  if(!button||busy)return
+  const [name,key]=button.dataset.action.split(':')
+  switch(name){
+    case 'close': modal.close();break
+    case 'retry': load();break
+    case 'tab': tab=key;resetFilters();render();window.scrollTo(0,0);break
+    case 'switch':changeStore(3-sid);break
+    case 'sell':case 'skip':act(name);break
+    case 'audit':reconcile();break
+    case 'clear':resetFilters();render();break
+    case 'next':case 'prev':page+=name==='next'?1:-1;refreshJournal();main.scrollIntoView();break
+    case 'journalRetry':refreshJournal();break
+    default:show(name,key)
+  }
+})
+modal.addEventListener('submit',e=>{
+  e.preventDefault()
+  const route=e.target.dataset.route
+  if(!route)return
+  const data=Object.fromEntries(new FormData(e.target))
+  if(route==='auto')data.enabled=!!data.enabled
+  for(const k of ['days','low','target','amount','qty'])if(k in data)data[k]=Number(data[k])
+  act(route,data)
+})
+document.addEventListener('input',({target:t})=>{
+  if(t.id==='productSearch'){productSearch=t.value;productRows()}
+  if(t.id==='ledgerSearch'){
+    query=t.value;page=1
+    clearTimeout(searchTimer)
+    searchTimer=setTimeout(refreshJournal,180)
+  }
+})
+document.addEventListener('change',({target:t})=>{
+  if(t.id==='productFilter'){productFilter=t.value;productRows()}
+  if(t.id==='branch')changeStore(Number(t.value))
+  if(['start','end','kind'].includes(t.id)){
+    from=Number($('#start').value)
+    to=Number($('#end').value)||-1
+    filter=$('#kind').value;page=1;refreshJournal()
+  }
+})
+load()

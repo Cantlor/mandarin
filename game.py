@@ -125,10 +125,16 @@ class Game:
     def new_queue(self, sid):
         rng = random.Random(811 * self.day + 37 * sid)
         products = [p["sku"] for p in self.stock(sid)]
+        portraits = []
         for j in range(12 if self.level == 1 else 24):
             avatar, sku, qty = rng.randrange(len(NAMES)), rng.choice(products), rng.randint(1, 4)
             if (sid, self.day, j) == (1, 1, 0):
                 avatar, sku, qty = 0, "orange", 2
+            if (sid, self.day) == (1, 1) and j < 4:
+                avatar = (0, 3, 5, 2)[j]
+            while avatar in portraits[-3:]:
+                avatar = (avatar + 1) % len(NAMES)
+            portraits.append(avatar)
             self.db.execute("INSERT INTO queue VALUES(?,?,?,?,?,?)",
                             (sid, j + 1, NAMES[avatar], avatar, sku, qty))
 
@@ -186,7 +192,15 @@ class Game:
                             FROM ledger WHERE day=? AND store=? AND kind IN ('sale','skip','miss')
                             GROUP BY sku""", self.day, sid)
         totals = {r["sku"]: r for r in rows}
+        # После расширения новая очередь появится лишь завтра.
+        # Сегодня клубника и лимоны ещё не предлагались ни одному покупателю.
+        upgraded_today = self.db.execute(
+            "SELECT 1 FROM ledger WHERE store=? AND day=? AND kind='grow' AND note=?",
+            (sid, self.day, STEPS[1]["title"])
+        ).fetchone()
         for p in self.stock(sid):
+            if upgraded_today and p["tier"] == 2:
+                continue
             r = totals.get(p["sku"], {"demand": 0, "sold": 0})
             prediction = round((1 - ALPHA) * p["forecast"] + ALPHA * r["demand"], 2)
             prediction = max(1, min(60, prediction))

@@ -29,6 +29,9 @@ def snapshot(game, sid):
         revision=game.revision, day=game.day, level=game.level, store=current, stores=shops,
         growth=STEPS.get(game.level), stock=products, alpha=ALPHA, initial=INITIAL,
         order=game.next_order(sid), titles=TITLES,
+        portraits=[r["avatar"] for r in game.rows(
+            "SELECT avatar FROM queue WHERE store=? ORDER BY ticket LIMIT 4", sid
+        )],
         queue=game.one("SELECT count(*) n FROM queue WHERE store=?", sid)["n"],
         today=game.one(f"SELECT {SUMS} FROM ledger WHERE store=? AND day=?", sid, game.day),
         recent=game.rows(ENTRIES + " WHERE l.store=? ORDER BY l.id DESC LIMIT 5", sid),
