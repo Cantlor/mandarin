@@ -90,6 +90,12 @@ def create_app(path):
         with transaction(path) as db:
             return snapshot(Game(db), store)
 
+    @api.get("/api/auto/preview")
+    def preview(enabled: bool, low: int = Query(ge=0, le=199), target: int = Query(ge=1, le=200),
+                store: int = Query(1, ge=1, le=2)):
+        with transaction(path) as db:
+            return Game(db).preview_rule(store, enabled, low, target)
+
     @api.get("/api/ledger")
     def journal(store: int = Query(1, ge=1, le=2), start: int = Query(1, ge=1, le=10**9),
                 end: int | None = Query(None, ge=1, le=10**9), kind: str = "",

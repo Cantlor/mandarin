@@ -55,6 +55,30 @@ def limits(store, forecast):
     return low, max(target, low + 1)
 
 
+def check_rule(low, target):
+    if not 0 <= low < target <= 200:
+        raise RuleError("Запас должен быть выше порога и не больше 200 шт.")
+
+
+def plan_orders(products, cash):
+    """Решает, какие партии купить. Касса общая, позиции идут в порядке каталога.
+
+    Чистая функция. По ней строится предварительный расчёт и проводится автозаказ.
+    """
+    plan = []
+    for p in products:
+        units = p["target"] - p["qty"] if p["qty"] <= p["low"] else 0
+        total = units * p["cost"]
+        missing = max(0, total - cash)
+        status = "enough" if not units else "blocked" if missing else "buy"
+        if status == "buy":
+            cash -= total
+        plan.append(dict(sku=p["sku"], title=p["title"], qty=p["qty"], low=p["low"],
+                         target=p["target"], cost=p["cost"], units=units, total=total,
+                         status=status, missing=missing, cash_after=cash))
+    return plan
+
+
 class Game:
     def __init__(self, db):
         self.db = db
@@ -73,13 +97,13 @@ class Game:
     def store(self, sid):
         return self.one("SELECT * FROM stores WHERE id=?", sid)
 
-    def stock(self, sid):
+    def stock(self, sid, rule=None):
         rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples, s.first_offered
                              FROM stock s JOIN products p USING(sku)
                              WHERE s.store=? ORDER BY p.rowid""", sid)
-        s = self.store(sid)
+        rule = rule or self.store(sid)
         for p in rows:
-            p["low"], p["target"] = limits(s, p["forecast"])
+            p["low"], p["target"] = limits(rule, p["forecast"])
         return rows
 
     def post(self, sid, kind, amount, note, *, sku=None, units=0, unit_price=0,
@@ -141,30 +165,41 @@ class Game:
             self.db.execute("INSERT INTO queue VALUES(?,?,?,?,?,?)",
                             (sid, j + 1, NAMES[avatar], avatar, sku, qty))
 
-    def buy(self, sid, sku, qty, *, automatic=False, note="Поставка вручную"):
+    def buy(self, sid, sku, qty, *, note="Поставка вручную"):
         p = self.one("""SELECT cost,title FROM stock JOIN products USING(sku)
                         WHERE store=? AND sku=?""", sid, sku)
         if qty <= 0:
             raise RuleError("Укажите положительное количество.")
-        total = p["cost"] * qty
-        if automatic and self.store(sid)["cash"] < total:
-            self.post(sid, "blocked", 0, f"{note}. Не хватило денег на партию за {total} ₽",
-                      sku=sku, units=qty, unit_price=p["cost"])
-            return False
-        self.post(sid, "auto" if automatic else "buy", -total, note, sku=sku,
+        self.post(sid, "buy", -p["cost"] * qty, note, sku=sku,
                   units=qty, unit_price=p["cost"], movement=qty)
-        return True
 
     def replenish(self, sid, only=None):
-        if not self.store(sid)["auto"]:
-            return 0
-        count = 0
-        for p in self.stock(sid):
-            if (only is None or p["sku"] == only) and p["qty"] <= p["low"]:
-                reason = f"Остаток {p['qty']} ≤ {p['low']}. Цель {p['target']} шт."
-                count += self.buy(sid, p["sku"], p["target"] - p["qty"],
-                                  automatic=True, note=reason)
-        return count
+        store = self.store(sid)
+        if not store["auto"]:
+            return
+        products = [p for p in self.stock(sid, store) if only in (None, p["sku"])]
+        for order in plan_orders(products, store["cash"]):
+            if not order["units"]:
+                continue
+            reason = f"Остаток {order['qty']} ≤ {order['low']}. Цель {order['target']} шт."
+            fields = dict(sku=order["sku"], units=order["units"], unit_price=order["cost"])
+            if order["status"] == "buy":
+                self.post(sid, "auto", -order["total"], reason, movement=order["units"], **fields)
+            else:
+                self.post(sid, "blocked", 0,
+                          f"{reason} Не хватило денег на партию за {order['total']} ₽", **fields)
+
+    def preview_rule(self, sid, enabled, low, target):
+        """Что сделает set_rule в этой версии игры. Только чтение."""
+        check_rule(low, target)
+        cash = self.store(sid)["cash"]
+        lines = plan_orders(self.stock(sid, dict(low=low, target=target)), cash)
+        if not enabled:
+            for line in lines:
+                line.update(status="off", units=0, total=0, missing=0, cash_after=cash)
+        after = lines[-1]["cash_after"]
+        return dict(revision=self.revision, day=self.day, enabled=enabled, lines=lines,
+                    cash=cash, total=cash - after, cash_after=after)
 
     def next_order(self, sid):
         row = self.db.execute("""SELECT q.*, p.title, p.price, p.cost, s.qty available
@@ -247,12 +282,11 @@ class Game:
         return "Сеть открыта. У филиала своя касса, склад и настройки заказа."
 
     def set_rule(self, sid, enabled, low, target):
-        if not 0 <= low < target <= 200:
-            raise RuleError("Запас должен быть выше порога и не больше 200 шт.")
+        check_rule(low, target)
         self.db.execute("UPDATE stores SET auto=?,low=?,target=? WHERE id=?", (enabled, low, target, sid))
         note = f"Автозаказ включён. Минимумы: порог {low}, запас {target}" if enabled else "Автозаказ выключен"
         self.post(sid, "rule", 0, note)
-        return self.replenish(sid)
+        self.replenish(sid)
 
     def reset_forecast(self, sid):
         self.db.execute("UPDATE stock SET forecast=?,samples=0 WHERE store=?", (INITIAL, sid))
