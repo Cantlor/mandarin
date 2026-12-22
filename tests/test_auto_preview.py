@@ -138,5 +138,37 @@ class AutoPreview(Shop):
         self.save_and_compare(10, 25, store=2)
 
 
+class ProfitBreakdown(Shop):
+    """Себестоимость проданного в отобранных записях отдельно от оплаченных поставок."""
+
+    def totals(self, **options):
+        return self.api.get("/api/ledger", params=options).json()["totals"]
+
+    def test_cost_of_sales_by_filter(self):
+        self.act("sell")
+        everything = self.totals()
+        self.assertEqual((everything["purchases"], everything["cost_of_sales"], everything["profit"]),
+                         (1076, 48, 42))
+        supplies = self.totals(kind="buy")
+        self.assertEqual((supplies["purchases"], supplies["cost_of_sales"], supplies["profit"]), (1076, 0, 0))
+        nothing = self.totals(q="такого нет")
+        self.assertEqual((nothing["n"], nothing["cost_of_sales"]), (0, 0))
+
+    def test_expansion_and_day_nine(self):
+        self.act("sell")
+        self.act("buy", sku="apple", qty=10)
+        self.act("auto", enabled=True, low=3, target=10)
+        self.act("advance", days=1)
+        self.act("grow")
+        self.act("advance", days=7)
+        fee = self.totals(kind="grow")
+        self.assertEqual((fee["fees"], fee["cost_of_sales"], fee["profit"]), (650, 0, -650))
+        t = self.totals()
+        self.assertEqual((t["revenue"], t["cost_of_sales"], t["fees"], t["profit"]), (20529, 11006, 650, 8873))
+        a = self.api.get("/api/audit").json()
+        self.assertEqual((a["store"]["cash"], a["inventory_cost"], a["totals"]["funding"]), (10941, 1932, 4000))
+        self.assertEqual((a["assets_plus_draws"], a["funding_plus_profit"]), (12873, 12873))
+
+
 if __name__ == "__main__":
     unittest.main()

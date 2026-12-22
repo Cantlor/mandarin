@@ -13,6 +13,7 @@ ENTRIES = """SELECT l.*, p.title FROM ledger l LEFT JOIN products p USING(sku)""
 SUMS = """COUNT(*) n,
     COALESCE(SUM(CASE WHEN kind='sale' THEN amount ELSE 0 END),0) revenue,
     COALESCE(SUM(CASE WHEN kind IN ('buy','auto') THEN -amount ELSE 0 END),0) purchases,
+    COALESCE(SUM(CASE WHEN kind='sale' THEN amount-profit ELSE 0 END),0) cost_of_sales,
     COALESCE(SUM(CASE WHEN kind='grow' THEN -amount ELSE 0 END),0) fees,
     COALESCE(SUM(CASE WHEN kind='draw' THEN -amount ELSE 0 END),0) withdrawals,
     COALESCE(SUM(CASE WHEN kind IN ('seed','transfer_in','transfer_out') THEN amount ELSE 0 END),0) funding,
