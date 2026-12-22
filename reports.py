@@ -19,7 +19,7 @@ GROUPS = {
     "money": ("seed", "transfer_in", "transfer_out", "draw", "grow"),
 }
 # Меняется вместе с полями, на которые рассчитан интерфейс.
-BUILD = 4
+BUILD = 5
 ENTRIES = """SELECT l.*, p.title FROM ledger l LEFT JOIN products p USING(sku)"""
 SUMS = """COUNT(*) n,
     COALESCE(SUM(CASE WHEN kind='sale' THEN amount ELSE 0 END),0) revenue,

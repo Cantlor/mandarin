@@ -152,6 +152,10 @@ export function deliver(store,cargo) {
   // Стоял у прилавка: заказ оформили вечером, поэтому сначала уезжает.
   vans[store]={old:van.cargo,cargo,start:van.away?now-DRIVE-LOAD:now+DRIVE*van.x/VAN}
 }
+// Новая игра: фургоны прежней партии забываем.
+export function park() {
+  for(const store in vans)delete vans[store]
+}
 // Страницу открыли заново или ход сделали в другом окне: ставим фургон сразу на место.
 function settle(store,away) {
   if(!!vans[store]?.away!==away)vans[store]={old:vanAt(store,Infinity).cargo,cargo:vans[store]?.old??['orange'],away,start:-1e9}

@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from game import Game, RuleError, initialize, rub, transaction
+from game import Game, RuleError, initialize, keep_copy, rub, transaction
 from reports import audit, overview, report, snapshot
 
 ROOT = Path(__file__).resolve().parent
@@ -212,7 +212,7 @@ def create_app(path, domain="", password=""):
                                     WHERE l.id>? AND l.day=? AND l.kind='delivery'
                                     ORDER BY l.store, p.rowid""", before, game.day):
                 delivery.setdefault(row["store"], []).append(row["sku"])
-            return {"message": message, "delivery": delivery, "state": snapshot(game, command.store)}
+            return {"message": message, "delivery": delivery, "state": snapshot(game, command.store if game.level == 3 else 1)}
 
     @api.post("/api/buy")
     def buy(body: Purchase):
@@ -287,6 +287,14 @@ def create_app(path, domain="", password=""):
     @api.post("/api/grow")
     def grow(body: Action):
         return apply(body, lambda game: game.grow())
+
+    @api.post("/api/restart")
+    def restart(body: Action):
+        def execute(game):
+            kept = keep_copy(path)
+            game.restart()
+            return f"Новая игра началась. Прежняя партия сохранена в файле {kept}."
+        return apply(body, execute)
 
     @api.get("/", include_in_schema=False)
     def home():

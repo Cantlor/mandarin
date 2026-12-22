@@ -408,26 +408,54 @@ def dashboard_shows_profit(page, home, out):
     page.locator('[data-action="period:all"]').click()
     data = page.request.get(home + "/api/report").json()
     money = lambda n: f"{n:,} ₽".replace(",", "\u00a0")
-    products, bars = page.locator("#productsChart"), page.locator("#productsChart .hbar")
+    products, parts = page.locator("#productsChart"), page.locator("#productsChart .parts li")
+    stores = page.locator("#storesChart .parts li")
     expect(page.locator('[data-action="period:all"]')).to_have_attribute("aria-pressed", "true")
 
     def ranked(pick):
-        top = max(data["products"], key=pick)
-        expect(bars.first).to_contain_text(top["title"])
-        expect(bars.first.locator("b").first).to_contain_text(money(pick(top)))
-        parts = [pick(x) for x in data["mix"] if x["sku"] == top["sku"] and pick(x)]
-        expect(bars.first.locator(".track i")).to_have_count(len(parts))
+        """Список по убыванию, дуги пропорциональны числам, в центре сумма, точки в том же показателе."""
+        order = sorted(data["products"], key=pick, reverse=True)
+        total = sum(map(pick, order))
+        expect(parts.first).to_contain_text(order[0]["title"])
+        expect(parts.first).to_contain_text(money(pick(order[0])))
+        expect(products.locator(".hole b")).to_have_text(money(total))
+        for p in order:
+            arc = products.locator(f'.arc[data-part="{p["sku"]}"]')
+            if not pick(p):
+                expect(arc).to_have_count(0)
+                continue
+            length = float(arc.get_attribute("stroke-dasharray").split()[0])
+            if abs(length - pick(p) * 100 / total) > 0.6:
+                raise AssertionError(f"Дуга {p['sku']}: {length}, доля {pick(p) * 100 / total}")
+        for store in data["stores"]:
+            mine = sum(pick(x) for x in data["mix"] if x["store"] == store["id"])
+            expect(stores.filter(has_text=store["name"])).to_contain_text(money(mine))
 
     ranked(lambda p: p["profit"])
     page.locator('[data-action="measure:missed"]').click()
     ranked(lambda p: p["lost_profit"] + p["passed_profit"])
     expect(page.locator('[data-action="measure:missed"]:focus')).to_have_attribute("aria-pressed", "true")
-    bars.first.focus()
-    expect(bars.first.locator(".tip")).to_be_visible()
+    # Доля под мышью или в фокусе показана в центре, без неё возвращается сумма.
+    whole = products.locator(".hole b").inner_text()
+    second = parts.nth(1).get_attribute("data-value")
+    parts.nth(1).hover()
+    expect(products.locator(".hole b")).to_have_text(second)
+    page.locator("h1").hover()
+    expect(products.locator(".hole b")).to_have_text(whole)
+    parts.nth(1).focus()
+    page.locator("h1").hover()
+    expect(products.locator(".hole b")).to_have_text(second)
 
     t = data["totals"]
     asked = t["sold"] + t["lost_units"] + t["passed_units"]
     expect(page.locator("#demandChart .lead")).to_contain_text(f"{t['sold']} из {asked} кг")
+    spent = page.locator("#moneyChart .parts li")
+    expect(page.locator("#moneyChart .hole b")).to_have_text(money(t["revenue"]))
+    for name, key in (("Закупочная цена", "cost_of_sales"), ("Аренда", "rent"), ("Налог", "tax"),
+                      ("Расширение", "fees"), ("Прибыль", "profit")):
+        expect(spent.filter(has_text=name)).to_contain_text(money(t[key]))
+    if sum(t[k] for k in ("cost_of_sales", "rent", "tax", "fees", "profit")) != t["revenue"]:
+        raise AssertionError("Доли не складываются в выручку")
     points = page.locator("#trendChart .bar")
     expect(points).to_have_count(data["day"] - 1)
     last = {x["store"]: x["profit"] for x in data["trend"] if x["day"] == data["day"] - 1}
@@ -447,8 +475,51 @@ def dashboard_shows_profit(page, home, out):
         if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
             raise AssertionError(f"Дашборд шире экрана при {width} px")
     page.locator('[data-action="store:2"]').click()
-    expect(products.locator(".legend")).to_have_count(0)
-    expect(products.locator(".track .shop1")).to_have_count(0)
+    expect(page.locator("#productsChart .hole")).to_be_visible()
+    expect(page.locator("#storesChart")).to_have_count(0)
+    # День с убытком: доли прибыли нет, вместо бублика честное пояснение.
+    loss = next(x for x in data["trend"] if x["store"] == 1 and x["profit"] < 0)
+    page.locator('[data-action="store:1"]').click()
+    expect(page.locator('[data-action="store:1"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".tiles")).to_be_visible()
+    for field in ("#reportEnd", "#reportStart"):
+        page.locator(field).fill(str(loss["day"]))
+        page.locator(field).press("Enter")
+        expect(page.locator(".tiles")).to_be_visible()
+    expect(page.locator("#moneyChart")).to_contain_text("Расходы больше выручки на")
+    expect(page.locator("#moneyChart .donut")).to_have_count(0)
+
+
+def new_game_from_button(page, home, out):
+    """Кнопка начинает партию заново из любой вкладки и точки. Отмена ничего не меняет."""
+    prepare(page, home, NETWORK)
+    page.locator('[data-action="store:2"]').click()
+    expect(page.locator("h1")).to_contain_text("У реки")
+    page.locator('nav [data-action="tab:report"]').click()
+    expect(page.locator(".tiles")).to_be_visible()
+    button = page.locator('header [data-action="restart"]')
+    before = page.request.get(home + "/api/state").json()
+    button.click()
+    expect(page.locator("#dialog")).to_contain_text("День 10")
+    page.keyboard.press("Escape")
+    if page.request.get(home + "/api/state").json() != before:
+        raise AssertionError("Отмена изменила партию")
+    for width in (320, 390, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        box = button.bounding_box()
+        if box["x"] < 0 or box["x"] + box["width"] > width:
+            raise AssertionError(f"Кнопка новой игры за экраном при {width} px")
+    button.click()
+    page.locator("#dialog [type=submit]").click()
+    expect(page.locator("#toast")).to_contain_text("Прежняя партия сохранена в файле")
+    expect(page.locator("h1")).to_contain_text("Ларёк «У парка»")
+    expect(page.locator(".day")).to_contain_text("День 1")
+    expect(page.locator(".cash .amount")).to_have_text("19\u00a0660 ₽")
+    expect(page.locator(".stores")).to_have_count(0)
+    page.locator(".order [data-action=sell]").click()
+    expect(page.locator(".queue b")).to_have_text("11")
+    page.locator('nav [data-action="tab:journal"]').click()
+    expect(page.locator(".figures .metric b").first).to_have_text("10")
 
 
 def forecast_fills_order(page, home, out):
@@ -532,7 +603,7 @@ def old_server_is_named(page, home, out):
 
 CHECKS = (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
           stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
-          automation_starts_from_button, order_and_day_report, dashboard_shows_profit, forecast_fills_order,
+          automation_starts_from_button, order_and_day_report, dashboard_shows_profit, new_game_from_button, forecast_fills_order,
           branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named)
 
 

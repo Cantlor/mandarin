@@ -1,5 +1,6 @@
 """Одна команда меняет состояние и пишет журнал в одной транзакции."""
 from contextlib import closing, contextmanager
+from datetime import datetime
 import logging
 from pathlib import Path
 import random
@@ -61,6 +62,28 @@ def tax(revenue):
     return (revenue * TAX + 50) // 100
 
 
+def free_name(path, mark):
+    """Имя для отложенной партии рядом с текущей. Существующие файлы не перезаписываем."""
+    kept, n = path.with_name(f"{path.stem}-{mark}{path.suffix}"), 1
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{path.stem}-{mark}-{n}{path.suffix}")
+    return kept
+
+
+def keep_copy(path):
+    """Копия партии перед новой игрой. Вызывать под блокировкой записи: тогда в копию попадёт всё."""
+    path = Path(path)
+    kept = free_name(path, datetime.now().strftime("%Y%m%d-%H%M%S"))
+    try:
+        with closing(sqlite3.connect(path, timeout=15)) as source, closing(sqlite3.connect(kept)) as copy:
+            source.backup(copy)
+    except sqlite3.Error:
+        kept.unlink(missing_ok=True)
+        raise
+    return kept.name
+
+
 def set_aside(path):
     """Партию прежней версии не трогаем: переименовываем файл и начинаем новую."""
     path = Path(path)
@@ -73,10 +96,7 @@ def set_aside(path):
         return
     if version > SAVE:
         raise RuntimeError("Сохранение создано более новой версией игры. Обновите файлы игры.")
-    kept, n = path.with_name(f"{path.stem}-v{version or 1}{path.suffix}"), 1
-    while kept.exists():
-        n += 1
-        kept = path.with_name(f"{path.stem}-v{version or 1}-{n}{path.suffix}")
+    kept = free_name(path, f"v{version or 1}")
     path.rename(kept)
     logging.getLogger("uvicorn.error").warning("Правила игры изменились. Прежняя партия сохранена в %s", kept.name)
 
@@ -198,6 +218,14 @@ class Game:
                            stock_after,amount,cash_after,profit,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (self.day, sid, kind, sku, units, unit_price, movement, after,
                          amount, balance, profit, note))
+
+    def restart(self):
+        """Новая партия в том же файле. Номер версии растёт дальше: старые вкладки получат отказ."""
+        for table in ("queue", "orders", "observations", "ledger", "stock", "stores"):
+            self.db.execute(f"DELETE FROM {table}")
+        self.db.execute("UPDATE game SET day=1, level=1")
+        self.day = self.level = 1
+        self.open_store(1)
 
     def open_store(self, sid):
         first = sid == 1

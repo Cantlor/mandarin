@@ -1,8 +1,8 @@
-import {street,town,pixel,deliver,depart} from './art.js'
+import {street,town,pixel,deliver,depart,park} from './art.js'
 import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.js'
 
 // Номер растёт вместе с полями ответа сервера. Старый процесс узнаём сразу, а не по странному поведению.
-const BUILD=4
+const BUILD=5
 const $=sel=>document.querySelector(sel)
 const main=$('#main'), modal=$('#dialog')
 let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
@@ -82,6 +82,7 @@ async function act(route,data={}){
     const res=await request(route,data)
     modal.close()
     state=res.state
+    if(route==='restart')startOver()
     // Заказ оформляют на другой вкладке. Возвращаемся к прилавку, чтобы увидеть поставку.
     if(route==='order'){tab='shop';window.scrollTo(0,0)}
     for(const [store,cargo] of Object.entries(res.delivery??{}))deliver(store,cargo)
@@ -101,6 +102,12 @@ async function act(route,data={}){
     setBusy(false)
   }
 }
+// Всё, что относилось к прежней партии и живёт только на странице.
+function startOver(){
+  sid=1;tab='shop';scope=0;period='week';custom=[1,1];recap=lastReport=null;needForecast=false
+  productSearch='';productFilter='all'
+  resetFilters();park();window.scrollTo(0,0)
+}
 function header(){
   const tabs=[['shop','Прилавок'],['supply','Закупки','cart'],['report','Отчёты','chart'],['journal','Журнал']]
   const wallet=state.stores.reduce((sum,s)=>sum+s.wallet,0)
@@ -109,6 +116,7 @@ function header(){
     <nav aria-label="Разделы">${tabs.map(([key,label,icon])=>btn('tab:'+key,ic(icon||key)+label,
     tab===key?'nav active':'nav',tab===key?'aria-current="page"':'')).join('')}</nav>
     <div class="tools">${btn('wallet',ic('wallet')+'<span>Кошелёк</span> '+money(wallet),'wallet')}
+    ${btn('restart',ic('reset',19),'circle','aria-label="Начать игру заново" title="Начать игру заново"')}
     ${btn('help',ic('help',21),'circle','aria-label="Как играть"')}</div>`
 }
 function toolbar(){
@@ -499,35 +507,70 @@ const measures={
   profit:['Валовая прибыль',money,x=>x.profit],revenue:['Выручка',money,x=>x.revenue],
   sold:['Продано',n=>num(n)+' кг',x=>x.sold],missed:['Упущено',money,x=>x.lost_profit+x.passed_profit]}
 function dashboard(r){
-  return `<div class="twoCards dash">${productsChart(r)}${demandChart(r)}${trendChart(r)}${daysCard(r)}</div>`
+  return `<div class="twoCards dash">${productsChart(r)}${moneyChart(r)}${demandChart(r)}${storesChart(r)}${trendChart(r)}${daysCard(r)}</div>`
 }
 const shopKeys=r=>r.stores.length>1?`<div class="legend">${r.stores.map(x=>`<span class="shop${x.id}">${x.name}</span>`).join('')}</div>`:''
 const tip=(title,rows)=>`<div class="tip"><b>${title}</b>${rows.map(([k,v])=>`<div><strong>${v}</strong> ${k}</div>`).join('')}</div>`
 const spoken=rows=>rows.map(x=>x.join(' ')).join(', ')
-// Длина полосы — вся сеть, отрезки — вклад точек. Цвет закреплён за точкой, а не за местом в списке.
+// Бублик показывает доли целого. Те же числа всегда есть в списке рядом, поэтому цвет не единственная подсказка.
+// Порядок дуг постоянный: соседние цвета подобраны так, чтобы их различали и при дальтонизме.
+function donut(parts,center,caption,size=''){
+  const all=parts.reduce((n,x)=>n+x.n,0), shown=parts.filter(x=>x.n>0), gap=shown.length>1?.55:0
+  let start=0
+  const arcs=shown.map(x=>{
+    const length=x.n*100/all, arc={...x,length,middle:(start+length/2)*Math.PI/50}
+    arc.svg=`<circle class="arc ${x.cls}" data-part="${x.key}" cx="60" cy="60" r="48" pathLength="100" stroke-dasharray="${Math.max(.3,length-gap)} 100" stroke-dashoffset="${-start-gap/2}"/>`
+    start+=length
+    return arc
+  })
+  return `<div class="donut ${size}" role="img" aria-label="${caption}: ${spoken(shown.map(x=>[x.name,x.text,share(x.n,all)]))}">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><g transform="rotate(-90 60 60)">${arcs.map(x=>x.svg).join('')}</g></svg>
+    ${arcs.map(x=>x.sku&&x.length>=9?`<span class="onArc" style="left:${50+40*Math.sin(x.middle)}%;top:${50-40*Math.cos(x.middle)}%">${pixel(x.sku,20)}</span>`:'').join('')}
+    <div class="hole"><b>${center}</b><small>${caption}</small></div></div>`
+}
+function donutCard(parts,center,caption){
+  const all=parts.reduce((n,x)=>n+x.n,0)
+  return `<div class="donutBox">${donut(parts,center,caption)}<ul class="parts">${[...parts].sort((a,b)=>b.n-a.n).map(x=>
+    `<li data-part="${x.key}" data-name="${x.name}" data-value="${x.text}" tabindex="0"><i class="${x.cls}"></i><span class="fruit">${x.sku?pixel(x.sku,22):''}${x.name}${x.note?`<small>${x.note}</small>`:''}</span><b>${x.text}</b><small>${share(x.n,all)}</small></li>`).join('')}</ul></div>`
+}
+const RING=['orange','apple','lemon','berry','pear','grape']
+const noSales=()=>`<p class="empty">${measure==='missed'?'Все, кто пришёл, ушли с покупкой.':'За эти дни продаж не было.'}</p>`
 function productsChart(r){
   const [title,show,pick]=measures[measure]
-  const rows=r.products.map(p=>{
-    const parts=r.stores.map(x=>({...x,n:pick(r.mix.find(m=>m.store===x.id&&m.sku===p.sku)??{profit:0,revenue:0,sold:0,lost_profit:0,passed_profit:0})}))
-    return {...p,parts,n:parts.reduce((a,x)=>a+x.n,0)}
-  }).sort((a,b)=>b.n-a.n)
-  const max=Math.max(1,rows[0].n), all=rows.reduce((a,p)=>a+p.n,0)
-  return `<section class="card chartCard" id="productsChart"><div class="between"><h2>Что приносит деньги</h2>${shopKeys(r)}</div>
+  const parts=RING.map(sku=>r.products.find(p=>p.sku===sku)).filter(Boolean).map(p=>({key:p.sku,sku:p.sku,cls:'c-'+p.sku,name:p.title,n:pick(p),text:show(pick(p))}))
+  const all=parts.reduce((n,x)=>n+x.n,0)
+  return `<section class="card chartCard" id="productsChart"><h2>Что приносит деньги</h2>
     <div class="stores measures" role="group" aria-label="Показатель">${Object.entries(measures).map(([key,[label]])=>btn('measure:'+key,label,measure===key?'active':'',`aria-pressed="${measure===key}"`)).join('')}</div>
-    ${all?`<div class="rows">${rows.map(p=>{
-      const info=[...(p.parts.length>1?p.parts.map(x=>[x.name,show(x.n)]):[]),['всего',show(p.n)],['доля',share(p.n,all)]]
-      return `<div class="hbar" tabindex="0" role="img" aria-label="${p.title}. ${title}: ${spoken(info)}">
-        <span class="fruit">${pixel(p.sku,24)}${p.title}</span>
-        <div class="track">${p.parts.filter(x=>x.n>0).map(x=>`<i class="shop${x.id}" style="width:${x.n*100/max}%"></i>`).join('')}</div>
-        <b>${show(p.n)}<small>${share(p.n,all)}</small></b>${tip(p.title,info)}</div>`}).join('')}</div>`:
-      `<p class="empty">${measure==='missed'?'Все, кто пришёл, ушли с покупкой.':'За эти дни продаж не было.'}</p>`}</section>`
+    ${all?donutCard(parts,show(all),title):noSales()}</section>`
+}
+// Тот же показатель, что выбран для товаров.
+function storesChart(r){
+  if(r.stores.length<2)return ''
+  const [title,show,pick]=measures[measure]
+  const parts=r.stores.map(s=>{
+    const mine=r.mix.filter(x=>x.store===s.id), n=mine.reduce((sum,x)=>sum+pick(x),0)
+    const best=mine.reduce((a,b)=>pick(b)>pick(a)?b:a,mine[0])
+    return {key:'s'+s.id,cls:'shop'+s.id,name:s.name,n,text:show(n),note:n?'Больше всего: '+r.products.find(p=>p.sku===best.sku).title.toLowerCase():''}
+  })
+  const all=parts.reduce((n,x)=>n+x.n,0)
+  return `<section class="card chartCard" id="storesChart"><h2>Вклад точек</h2><p class="lead">${title} за выбранные дни.</p>${all?donutCard(parts,show(all),title):noSales()}</section>`
+}
+// Расходы и прибыль складываются в выручку, только если прибыль есть.
+function moneyChart(r){
+  const d=r.totals, part=(key,name,n)=>({key,cls:'m-'+key,name,n,text:money(n)})
+  const parts=[part('cost','Закупочная цена',d.cost_of_sales),part('rent','Аренда',d.rent),part('tax','Налог',d.tax),part('fees','Расширение',d.fees),part('profit','Прибыль',d.profit)].filter(x=>x.n||x.key==='profit')
+  return `<section class="card chartCard" id="moneyChart"><h2>Куда уходит выручка</h2>
+    ${!d.revenue?'<p class="empty">За эти дни продаж не было.</p>':
+    d.profit<0?`<p class="lead">Расходы больше выручки на <b class="negative">${money(-d.profit)}</b>, поэтому долей прибыли нет.</p><div class="summary">${parts.filter(x=>x.n>0).map(x=>pair(x.name,x.text)).join('')}${pair('Выручка',money(d.revenue))}</div>`:
+    `<p class="lead">Из каждых 100 ₽ выручки вам остаётся <b>${money(Math.round(d.profit*100/d.revenue))}</b>.</p>`+donutCard(parts,money(d.revenue),'Выручка')}</section>`
 }
 function demandChart(r){
   const rows=r.products.map(p=>({...p,asked:p.sold+p.lost_units+p.passed_units})).sort((a,b)=>b.asked-a.asked)
   const max=Math.max(1,rows[0].asked), d=r.totals, asked=d.sold+d.lost_units+d.passed_units
   return `<section class="card chartCard" id="demandChart"><div class="between"><h2>Как продаётся</h2>
     <div class="legend"><span class="keySold">Купили</span><span class="keyGone">Ушли без покупки</span></div></div>
-    <p class="lead">${asked?`Продали <b>${share(d.sold,asked)}</b> того, что спрашивали: ${num(d.sold)} из ${num(asked)} кг.`:'Покупателей ещё не было.'}</p>
+    ${asked?`<div class="served">${donut([{key:'sold',cls:'keySold',name:'Купили',n:d.sold,text:num(d.sold)+' кг'},{key:'gone',cls:'keyGone',name:'Ушли без покупки',n:asked-d.sold,text:num(asked-d.sold)+' кг'}],share(d.sold,asked),'закрыто','small')}
+      <p class="lead">Продали <b>${num(d.sold)} из ${num(asked)} кг</b>, которые спрашивали.${d.lost_units?` Не хватило товара на ${num(d.lost_units)} кг.`:''}${d.passed_units?` Вы пропустили ${num(d.passed_units)} кг.`:''}</p></div>`:'<p class="lead">Покупателей ещё не было.</p>'}
     <div class="rows">${rows.map(p=>{
       const info=[['спросили',num(p.asked)+' кг'],['купили',num(p.sold)+' кг'],['не хватило товара',num(p.lost_units)+' кг'],['вы пропустили',num(p.passed_units)+' кг']]
       return `<div class="hbar" tabindex="0" role="img" aria-label="${p.title}. ${spoken(info)}">
@@ -665,6 +708,10 @@ function show(name,key){
       'advance',many?'Запустить симуляцию':'Перейти к дню '+(state.day+1))
   }else if(name==='reset'){
     box('Сбросить прогноз?',`<p>Оценка по каждому товару магазина «${s.name}» вернётся к стартовой: покупатель с равной вероятностью берёт любой товар. Правило автозаказа и все операции сохранятся. Запросы текущего дня будут учтены при закрытии.</p>`,'adaptation/reset','Сбросить прогноз')
+  }else if(name==='restart'){
+    box('Начать игру заново?',`<p>Снова первый день: ларёк «У парка», 12 покупателей, первая партия товара и стартовый капитал. Прогноз, отчёты и журнал тоже начнутся с нуля.</p>
+      <div class="summary">${pair('Сейчас','День '+num(state.day))}${state.stores.map(x=>pair('Касса «'+x.name+'»',money(x.cash))).join('')}${pair('В кошельке',money(state.stores.reduce((n,x)=>n+x.wallet,0)))}</div>
+      <p>Текущая партия не пропадёт: её копия останется в папке с сохранением.</p>`,'restart','Начать заново')
   }else if(name==='help'){
     box('Как играть',`<ol>
       <li><b>Продайте первую партию.</b> Покупатель берёт весь заказ сразу. Пропуск не меняет кассу.</li>
@@ -672,7 +719,7 @@ function show(name,key){
       <li><b>Оставьте деньги на вечер.</b> После закрытия списываются аренда и налог. Если денег мало, остаток станет долгом: с ним нельзя расширяться.</li>
       <li><b>Завершите день.</b> Оставшуюся очередь обслужат продавцы. Для быстрой игры запустите симуляцию.</li>
       <li><b>Откройте магазин и филиал.</b> Для этого нужны продажи и деньги в кассе. Вывод в кошелёк уменьшает доступные средства.</li>
-      <li><b>Смотрите отчёты.</b> Там видно, на чём вы зарабатываете и каких продаж лишились. Каждая операция есть в журнале. Игра сохраняется автоматически.</li></ol>${btn('close','Понятно','green wide')}`)
+      <li><b>Смотрите отчёты.</b> Там видно, на чём вы зарабатываете и каких продаж лишились. Каждая операция есть в журнале. Игра сохраняется автоматически, а начать заново можно кнопкой рядом с этой справкой.</li></ol>${btn('close','Понятно','green wide')}`)
   }
 }
 function planLine(p){
@@ -796,6 +843,24 @@ async function changeStore(id){
   }catch(e){notify(errorMessage(e),true);render()}
   finally{setBusy(false)}
 }
+// Наведение или фокус на доле показывает её в центре бублика и приглушает остальные.
+function pickPart(e){
+  // Мышь ушла с доли, а фокус клавиатуры остался на строке: возвращаемся к ней.
+  const at=el=>el?.closest?.('.donutBox [data-part]'), part=at(e.target)??at(document.activeElement)
+  const box=part?.closest('.donutBox'), key=part?.dataset.part
+  for(const x of document.querySelectorAll('.donutBox.picked'))if(x!==box){
+    x.classList.remove('picked')
+    x.querySelectorAll('.on').forEach(el=>el.classList.remove('on'))
+    x.querySelector('.hole').outerHTML=x.rest
+  }
+  if(!box)return
+  const hole=box.querySelector('.hole'), {name,value}=box.querySelector(`li[data-part="${key}"]`).dataset
+  if(!box.classList.contains('picked'))box.rest=hole.outerHTML
+  box.classList.add('picked')
+  box.querySelectorAll('[data-part]').forEach(el=>el.classList.toggle('on',el.dataset.part===key))
+  hole.innerHTML=`<b>${value}</b><small>${name}</small>`
+}
+for(const type of ['pointerover','focusin'])document.addEventListener(type,pickPart)
 document.addEventListener('click',e=>{
   const button=e.target.closest('[data-action]')
   if(!button||busy)return
@@ -815,7 +880,14 @@ document.addEventListener('click',e=>{
     case 'autoOff':act('auto',{enabled:false,low:state.store.low,target:state.store.target});break
     case 'order':act('order',{lines:orderLines().lines});break
     case 'period':period=key;render();break
-    case 'measure':measure=key;if(lastReport){const el=$('#productsChart');el.outerHTML=productsChart(lastReport);$(`[data-action="measure:${key}"]`).focus()}break
+    case 'measure':
+      measure=key
+      if(lastReport){
+        $('#productsChart').outerHTML=productsChart(lastReport)
+        if($('#storesChart'))$('#storesChart').outerHTML=storesChart(lastReport)
+        $(`[data-action="measure:${key}"]`).focus()
+      }
+      break
     case 'recapClose':recap=null;drawRecap();break
     case 'recapReport':tab='report';scope=0;period='custom';custom=[recap.start,recap.end];render();window.scrollTo(0,0);break
     case 'reportJournal':{
