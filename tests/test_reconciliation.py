@@ -51,13 +51,14 @@ class ReconciliationTest(unittest.TestCase):
         self.assertFalse(self.review()['ok'])
 
     def test_financial_identity_after_draw(self):
-        self.command('sell')
-        self.command('withdraw', amount=42)
+        for _ in range(7):
+            self.command('sell')
+        self.command('withdraw', amount=329)
         data = self.review()
         self.assertTrue(data['ok'])
-        self.assertEqual(data['inventory_cost'], 1076-48)
-        self.assertEqual(data['assets_plus_draws'], 4000+42)
-        self.assertEqual(data['funding_plus_profit'], 4000+42)
+        self.assertEqual(data['inventory_cost'], 5340-11*150-2*90-190)
+        self.assertEqual(data['assets_plus_draws'], 25000+1330)
+        self.assertEqual(data['funding_plus_profit'], 25000+1330)
 
     def test_profit_error_in_both_totals(self):
         self.command('sell')
@@ -66,7 +67,7 @@ class ReconciliationTest(unittest.TestCase):
         self.assertFalse(self.review()['ok'])
 
     def test_unbalanced_transfer_even_if_store_balances_match(self):
-        self.command('auto', enabled=True, low=3, target=10)
+        self.command('auto', enabled=True, low=2, target=5)
         self.command('advance', days=1)
         self.command('grow')
         self.command('advance', days=7)

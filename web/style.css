@@ -437,3 +437,11 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
   .items .mini{padding-inline:7px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+/* Вечерние платежи и товар в пути */
+.due{margin-top:14px;padding-top:10px;border-top:1px solid #e4e8df;font-size:13px}
+.quantity+small .coming{color:#a45a12}
+.coming:before{content:' · '}
+@media(max-width:700px){.coming:before{content:''}}
+.due .wide{margin:8px 0}
+.face>svg{margin:auto}
+@media(max-width:700px){.due{grid-column:1/-1}}

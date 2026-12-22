@@ -130,7 +130,7 @@ function blob(c,x,y,r,col) {
   }
 }
 
-// Фургон поставщика. На кузове то, что он привёз последним.
+// Фургон поставщика. После заказа уезжает и возвращается утром. На кузове то, что он привёз последним.
 const VAN=94, DRIVE=800, LOAD=350
 const vans={}
 function vanAt(store,now) {
@@ -138,15 +138,23 @@ function vanAt(store,now) {
   if(!trip)return {x:0,cargo:['orange']}
   const ms=now-trip.start, back=ms-DRIVE-LOAD
   if(ms<DRIVE)return {x:-VAN*ms/DRIVE,cargo:trip.old,leaving:true,moving:true}
-  if(back<0)return {x:-VAN,cargo:trip.cargo,leaving:true,moving:true}
+  if(trip.away)return {x:-VAN,cargo:trip.old,away:true}
+  if(back<0)return {x:-VAN,cargo:trip.cargo,moving:true}
   return back<DRIVE?{x:-VAN*(1-back/DRIVE),cargo:trip.cargo,moving:true}:{x:0,cargo:trip.cargo}
 }
 // Поездка хранится отдельно от сцены, поэтому перерисовка игры её не прерывает.
+export function depart(store) {
+  const now=performance.now(), van=vanAt(store,now)
+  if(!vans[store]?.away)vans[store]={old:van.cargo,away:true,start:now+DRIVE*van.x/VAN}
+}
 export function deliver(store,cargo) {
   const now=performance.now(), van=vanAt(store,now)
-  // Ещё не загрузился: новый товар поедет тем же рейсом. Уже возвращается: разворачиваем.
-  if(van.leaving)vans[store].cargo=[...new Set([...vans[store].cargo,...cargo])]
-  else vans[store]={old:van.cargo,cargo,start:now+DRIVE*van.x/VAN}
+  // Стоял у прилавка: заказ оформили вечером, поэтому сначала уезжает.
+  vans[store]={old:van.cargo,cargo,start:van.away?now-DRIVE-LOAD:now+DRIVE*van.x/VAN}
+}
+// Страницу открыли заново или ход сделали в другом окне: ставим фургон сразу на место.
+function settle(store,away) {
+  if(!!vans[store]?.away!==away)vans[store]={old:vanAt(store,Infinity).cargo,cargo:vans[store]?.old??['orange'],away,start:-1e9}
 }
 function drawVan(cargo,shadow) {
   const canvas=document.createElement('canvas')
@@ -340,6 +348,7 @@ export function street(canvas, state) {
   const ctx=canvas.getContext('2d')
   const stage=state.level, branch=state.store.id===2
   const {background,front}=layers(stage,branch,state.stock)
+  settle(state.store.id,state.stock.some(p=>p.coming>0))
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const start=performance.now()
   let van, cargo

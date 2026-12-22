@@ -11,22 +11,27 @@ CREATE TABLE IF NOT EXISTS stores (
     cash INTEGER NOT NULL DEFAULT 0 CHECK (cash >= 0),
     earned INTEGER NOT NULL DEFAULT 0,
     wallet INTEGER NOT NULL DEFAULT 0 CHECK (wallet >= 0),
+    debt INTEGER NOT NULL DEFAULT 0 CHECK (debt >= 0),
+    opened INTEGER NOT NULL DEFAULT 1,
     served INTEGER NOT NULL DEFAULT 0,
     auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0,1)),
-    low INTEGER NOT NULL DEFAULT 3 CHECK (low >= 0),
-    target INTEGER NOT NULL DEFAULT 10 CHECK (target > low)
+    low INTEGER NOT NULL DEFAULT 2 CHECK (low >= 0),
+    target INTEGER NOT NULL DEFAULT 5 CHECK (target > low)
 );
 CREATE TABLE IF NOT EXISTS products (
     sku TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     cost INTEGER NOT NULL CHECK (cost > 0),
     price INTEGER NOT NULL CHECK (price > cost),
-    tier INTEGER NOT NULL
+    tier INTEGER NOT NULL,
+    weight INTEGER NOT NULL CHECK (weight > 0),
+    pack INTEGER NOT NULL CHECK (pack > 0)
 );
+-- Цены за килограмм. Вес — доля в спросе, последнее число — больше скольких кг за раз не берут. Источники в README.md.
 INSERT OR IGNORE INTO products VALUES
- ('orange','Мандарины',24,45,1), ('apple','Яблоки',16,32,1),
- ('pear','Груши',28,49,1), ('grape','Виноград',36,65,1),
- ('berry','Клубника',42,79,2), ('lemon','Лимоны',20,39,2);
+ ('orange','Мандарины',150,250,1,25,3), ('apple','Яблоки',90,150,1,30,3),
+ ('pear','Груши',190,320,1,12,2), ('grape','Виноград',190,300,1,13,2),
+ ('berry','Клубника',520,850,2,5,1), ('lemon','Лимоны',140,240,2,10,1);
 CREATE TABLE IF NOT EXISTS stock (
     store INTEGER REFERENCES stores, sku TEXT REFERENCES products,
     qty INTEGER NOT NULL DEFAULT 0 CHECK(qty >= 0),
@@ -34,6 +39,11 @@ CREATE TABLE IF NOT EXISTS stock (
     samples INTEGER NOT NULL DEFAULT 0,
     first_offered INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY(store,sku)
+);
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY, store INTEGER NOT NULL REFERENCES stores,
+    sku TEXT NOT NULL REFERENCES products, units INTEGER NOT NULL CHECK(units > 0),
+    placed INTEGER NOT NULL, arrives INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS queue (
     store INTEGER REFERENCES stores, ticket INTEGER NOT NULL,

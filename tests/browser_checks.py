@@ -57,9 +57,9 @@ def prepare(page, home, steps):
 
 NETWORK = [
     ("sell", {}), ("buy", {"sku": "apple", "qty": 10}),
-    ("auto", {"enabled": True, "low": 3, "target": 10}),
+    ("auto", {"enabled": True, "low": 2, "target": 5}),
     ("advance", {"days": 1}), ("grow", {}),
-    ("advance", {"days": 7}), ("grow", {}),
+    ("advance", {"days": 7}), ("grow", {}), ("advance", {"days": 1}),
 ]
 
 
@@ -67,7 +67,7 @@ def store_during_sale(page, home, out):
     prepare(page, home, NETWORK)
     sell = page.locator(".order [data-action=sell]")
     branch = page.locator('[data-action="store:2"]')
-    expect(sell).to_have_text("Продать за 260 ₽")
+    expect(sell).to_have_text("Продать за 320 ₽")
     # Сервер уже провёл продажу. Проверяем доступность выбора до доставки ответа.
     locked = []
 
@@ -86,18 +86,18 @@ def store_during_sale(page, home, out):
     expect(branch).to_be_enabled()
     expect(page.locator('[data-action="store:1"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("h1")).to_contain_text("У парка")
-    expect(sell).to_have_text("Продать за 130 ₽")
+    expect(sell).to_have_text("Продать за 640 ₽")
     with page.expect_response("**/api/sell") as sale:
         sell.click()
     state = sale.value.json()["state"]
     row = next(r for r in state["recent"] if r["kind"] == "sale")
-    if (row["store"], row["sku"], row["units"], row["amount"]) != (1, "grape", 2, 130):
+    if (row["store"], row["sku"], row["units"], row["amount"]) != (1, "pear", 2, 640):
         raise AssertionError("Проведён другой чек")
     expect(page.locator(".queue b")).to_have_text("22")
     branch.click()
     expect(page.locator("h1")).to_contain_text("У реки")
-    expect(page.locator(".cash .amount")).to_have_text("716 ₽")
-    expect(sell).to_have_text("Продать за 316 ₽")
+    expect(page.locator(".cash .amount")).to_have_text("2\u00a0060 ₽")
+    expect(sell).to_have_text("Продать за 300 ₽")
 
 
 def audit_after_another_tab(page, home, out):
@@ -106,7 +106,7 @@ def audit_after_another_tab(page, home, out):
     expect(page.locator("h1")).to_contain_text("У реки")
     page.locator('nav [data-action="tab:journal"]').click()
     count = page.locator(".figures .metric b").first
-    expect(count).to_have_text("7")
+    expect(count).to_have_text("13")
     other = page.context.new_page()
     other.goto(home)
     other.locator('[data-action="store:2"]').click()
@@ -115,13 +115,13 @@ def audit_after_another_tab(page, home, out):
     expect(other.locator(".queue b")).to_have_text("23")
     page.locator("[data-action=audit]").click()
     expect(page.locator("#dialogTitle")).to_have_text("Итоги сходятся")
-    expect(page.locator("#dialog")).to_contain_text("Записей 8")
+    expect(page.locator("#dialog")).to_contain_text("Записей 14")
     page.get_by_role("button", name="Готово").click()
-    expect(count).to_have_text("8")
+    expect(count).to_have_text("14")
     rows = page.locator(".transactions tbody tr")
-    expect(rows).to_have_count(8)
-    expect(rows.first).to_contain_text("316 ₽")
-    expect(rows.first).to_contain_text("1\u00a0032 ₽")
+    expect(rows).to_have_count(14)
+    expect(rows.first).to_contain_text("300 ₽")
+    expect(rows.first).to_contain_text("2\u00a0360 ₽")
     for width in (320, 768, 1280):
         page.set_viewport_size({"width": width, "height": 844})
         if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
@@ -138,22 +138,24 @@ def purchase_input(page, home, out):
         qty.fill(invalid)
         expect(save).to_be_disabled()
         expect(preview).to_contain_text("целое число от 1 до 200")
-        expect(preview).not_to_contain_text("Касса после закупки")
+        expect(preview).not_to_contain_text("Касса после заказа")
     qty.fill("7")
     expect(save).to_be_enabled()
-    expect(preview).to_contain_text("196 ₽")
+    expect(preview).to_contain_text("1\u00a0330 ₽")
     save.click()
-    expect(page.locator(".cash .amount")).to_have_text("2\u00a0728 ₽")
-    expect(page.locator("#products tr", has_text="Груши")).to_contain_text("15 шт.")
+    expect(page.locator(".cash .amount")).to_have_text("18\u00a0330 ₽")
+    pears = page.locator("#products tr", has_text="Груши")
+    expect(pears).to_contain_text("6 кг")
+    expect(pears).to_contain_text("едет 7 кг")
 
 
 def stock_shortage(page, home, out):
     prepare(page, home, [("advance", {"days": 5})])
     order = page.locator(".order")
-    buy = order.get_by_role("button", name="Докупить товар")
+    buy = order.get_by_role("button", name="Заказать на завтра")
     for width in (390, 320, 401, 600, 800, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 844})
-        expect(order.get_by_text("в наличии 0 шт.")).to_be_visible()
+        expect(order.get_by_text("в наличии 0 кг")).to_be_visible()
         expect(buy).to_be_visible()
         box = buy.bounding_box()
         if box["x"] < 0 or box["x"] + box["width"] > width + 0.5:
@@ -166,7 +168,9 @@ def stock_shortage(page, home, out):
     buy.click()
     page.locator('[name="qty"]').fill("4")
     page.locator("#dialog [type=submit]").click()
-    expect(order.locator("[data-action=sell]")).to_have_text("Продать за 180 ₽")
+    # Товар едет до утра: сегодня продать нельзя, а срок виден рядом с заказом.
+    expect(order).to_contain_text("утром приедет 4")
+    expect(order.locator("[data-action=sell]")).to_have_count(0)
 
 
 # Места ящиков в сцене и основной цвет товара. Верх ящика занимает 26×11 точек.
@@ -199,17 +203,21 @@ def stock_in_crates(page, home, out):
     prepare(page, home, [])
     canvas = page.locator(".scene canvas")
     expect(canvas).to_have_attribute(
-        "aria-label", "Фруктовая лавка. В ящиках: мандарины 14, яблоки 12, груши 8, виноград 9")
+        "aria-label", "Фруктовая лавка. В ящиках: мандарины 12, яблоки 14, груши 6, виноград 6")
     start = crate_pixels(page, 1)
     if not all(start):
         raise AssertionError(f"Товар есть на складе, но ящик пуст: {start}")
     page.locator('[data-action="buy:pear"]').click()
     page.locator('[name="qty"]').fill("7")
     page.locator("#dialog [type=submit]").click()
-    expect(canvas).to_have_attribute("aria-label", re.compile("груши 15"))
+    expect(page.locator("#products")).to_contain_text("едет 7 кг")
+    if crate_pixels(page, 1) != start:
+        raise AssertionError("Товар ещё в пути, а ящики уже изменились")
+    prepare(page, home, [("skip", {})] * 12 + [("advance", {"days": 1})])
+    expect(canvas).to_have_attribute("aria-label", re.compile("груши 13"))
     bought = crate_pixels(page, 1)
-    if bought[2] <= start[2] or bought[:2] + bought[3:] != start[:2] + start[3:]:
-        raise AssertionError(f"Поставка груш должна менять только их ящик: {start} → {bought}")
+    if bought[2] <= start[2]:
+        raise AssertionError(f"Утренняя поставка должна наполнить ящик груш: {start} → {bought}")
 
     prepare(page, home, [("advance", {"days": 5})])
     stock = page.request.get(home + "/api/state").json()["stock"]
@@ -242,6 +250,11 @@ def van_brings_goods(page, home, out):
         page.locator("#dialog [type=submit]").click()
         expect(page.locator("#dialog")).not_to_be_visible()
 
+    def next_day():
+        page.locator('.controls [data-action="tomorrow"]').click()
+        page.locator("#dialog [type=submit]").click()
+        expect(page.locator("#dialog")).not_to_be_visible()
+
     page.emulate_media(reduced_motion="no-preference")
     page.clock.install()
     prepare(page, home, [])
@@ -256,11 +269,16 @@ def van_brings_goods(page, home, out):
     expect(page.locator(".queue b")).to_have_text("11")
     expect_van("Уехал, продан чек", False, False, False, False)
     page.clock.run_for(1200)
-    expect_van("Вернулся", True, False, True, False)
-    # Без анимации знак меняется сразу.
+    expect_van("Ждём утра", False, False, False, False)
+    next_day()
+    page.clock.run_for(900)
+    expect_van("Вернулся утром", True, False, True, False)
+    # Без анимации фургон сразу уезжает и сразу возвращается.
     page.emulate_media(reduced_motion="reduce")
     buy("apple")
-    expect_van("Без анимации", True, False, False, True)
+    expect_van("Без анимации, заказ", False, False, False, False)
+    next_day()
+    expect_van("Без анимации, утро", True, False, False, True)
 
 
 def wait_cursor_only_when_slow(page, home, out):
@@ -317,7 +335,7 @@ def town_map_and_scenes(page, home, out):
 
 def automation_starts_from_button(page, home, out):
     """Одна кнопка включает правило в обеих точках. Раньше форма без галочки сохраняла «выключен»."""
-    prepare(page, home, NETWORK + [("auto", {"enabled": False, "low": 12, "target": 30})])
+    prepare(page, home, NETWORK + [("advance", {"days": 3}), ("auto", {"enabled": False, "low": 12, "target": 30})])
     before = page.request.get(home + "/api/state").json()["store"]["cash"]
     page.locator('main [data-action="auto"]').click()
     submit = page.locator("#dialog [type=submit]")
@@ -331,9 +349,9 @@ def automation_starts_from_button(page, home, out):
         state = page.request.get(f"{home}/api/state?store={store}").json()
         last = page.request.get(f"{home}/api/ledger?store={store}&kind=auto").json()["rows"]
         if not state["store"]["auto"] or not last or "Цель 30" not in last[0]["note"]:
-            raise AssertionError(f"Автозаказ точки {store} ничего не привёз")
+            raise AssertionError(f"Автозаказ точки {store} ничего не заказал")
         if store == 1 and state["store"]["cash"] >= before:
-            raise AssertionError("Поставка не списала деньги")
+            raise AssertionError("Заказ не списал деньги")
     page.locator('main [data-action="auto"]').click()
     page.locator('#dialog [data-action="autoOff"]').click()
     expect(page.locator('main [data-action="auto"]')).to_have_attribute("aria-pressed", "false")
@@ -349,7 +367,7 @@ def order_and_day_report(page, home, out):
     expect(page.locator("#orderTotal")).to_contain_text("не хватает")
     for sku, qty in (("orange", 12), ("apple", 0), ("pear", 10), ("grape", 9)):
         page.locator(f'.orderQty[name="{sku}"]').fill(str(qty))
-    expect(button).to_have_text("Заказать на 892 ₽")
+    expect(button).to_have_text("Заказать на 5\u00a0410 ₽")
     for width in (320, 390, 768, 1280):
         page.set_viewport_size({"width": width, "height": 844})
         for part in (page.locator(".orderQty").first, button):
@@ -357,8 +375,8 @@ def order_and_day_report(page, home, out):
             if box["x"] < 0 or box["x"] + box["width"] > width:
                 raise AssertionError(f"Заказ выходит за экран при {width} px")
     button.click()
-    # После заказа видна сцена с поставкой, на складе весь товар сразу.
-    expect(page.locator("#toast")).to_contain_text("товаров 3, 31 шт. за 892 ₽")
+    # После заказа видна сцена: фургон уехал за товаром.
+    expect(page.locator("#toast")).to_contain_text("товаров 3, 31 кг за 5\u00a0410\u00a0₽")
     expect(page.locator(".scene canvas")).to_be_visible()
     page.locator('main [data-action="tomorrow"]').first.click()
     page.locator("#dialog [type=submit]").click()
@@ -383,6 +401,40 @@ def order_and_day_report(page, home, out):
     expect(page.locator(".transactions tbody")).not_to_contain_text("Продажа")
 
 
+def branch_opens_tomorrow(page, home, out):
+    """Филиал сегодня закупается, а торгует с завтрашнего утра."""
+    prepare(page, home, NETWORK[:7])
+    page.locator('[data-action="store:2"]').click()
+    expect(page.locator(".order")).to_contain_text("Открываемся завтра")
+    expect(page.locator("#products")).to_contain_text("едет 16 кг")
+    expect(page.locator(".branches")).to_contain_text("Откроется завтра")
+    page.locator('.order [data-action="tomorrow"]').click()
+    page.locator("#dialog [type=submit]").click()
+    expect(page.locator(".queue b")).to_have_text("24")
+    expect(page.locator("#products tr").first).to_contain_text("16 кг")
+    expect(page.locator(".due")).to_contain_text("аренда 2\u00a0000 ₽")
+
+
+def debt_is_visible_and_payable(page, home, out):
+    """На аренду не хватило денег: виден долг, расширение закрыто, владелец может помочь."""
+    prepare(page, home, [("buy", {"sku": "grape", "qty": 100}), ("buy", {"sku": "apple", "qty": 5})]
+            + [("skip", {})] * 12)
+    expect(page.locator(".due")).to_contain_text("800 ₽")
+    page.locator('.order [data-action="tomorrow"]').click()
+    page.locator("#dialog [type=submit]").click()
+    expect(page.locator(".cash .amount")).to_have_text("0 ₽")
+    expect(page.locator(".due")).to_contain_text("590 ₽")
+    for width in (320, 390, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+            raise AssertionError(f"Страница шире экрана при {width} px")
+    page.locator('[data-action="invest"]').click()
+    page.locator('[name="amount"]').fill("2000")
+    page.locator("#dialog [type=submit]").click()
+    expect(page.locator(".cash .amount")).to_have_text("1\u00a0410 ₽")
+    expect(page.locator('[data-action="invest"]')).to_have_count(0)
+
+
 def old_server_is_named(page, home, out):
     """Файлы обновили, а процесс остался прежним. Игра говорит об этом вместо странного поведения."""
     def previous(route):
@@ -401,7 +453,8 @@ def run_checks(browser, out=None):
     failed = []
     for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
                   stock_in_crates, crates_after_growth, van_brings_goods, wait_cursor_only_when_slow, town_map_and_scenes,
-                  automation_starts_from_button, order_and_day_report, old_server_is_named):
+                  automation_starts_from_button, order_and_day_report,
+                  branch_opens_tomorrow, debt_is_visible_and_payable, old_server_is_named):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -413,7 +466,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 12 of 12.")
+    print("Browser checks passed: 14 of 14.")
 
 
 if __name__ == "__main__":

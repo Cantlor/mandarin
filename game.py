@@ -1,5 +1,6 @@
 """Одна команда меняет состояние и пишет журнал в одной транзакции."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import logging
 from math import ceil
 from pathlib import Path
 import random
@@ -8,11 +9,18 @@ import sqlite3
 SCHEMA = Path(__file__).with_name("schema.sql")
 NAMES = ("Соня", "Лёша", "Мила", "Тимур", "Даша", "Илья", "Вера", "Саша")
 STEPS = {
-    1: dict(goal=10, fee=650, capital=0, title="Открыть магазин"),
-    2: dict(goal=40, fee=1250, capital=2000, title="Открыть филиал"),
+    1: dict(goal=10, fee=3000, capital=0, title="Открыть магазин"),
+    2: dict(goal=40, fee=3000, capital=11000, title="Открыть филиал"),
 }
+CAPITAL = 25000
 INITIAL = 6
 ALPHA = 0.4
+# Аренда: ставка за м² в месяц, 30 дней. Налог: УСН «Доходы».
+METER = 4000
+TAX = 6
+DUES = ("rent", "tax", "debt")
+# Растёт, когда прежнюю партию нельзя продолжить по новым правилам.
+SAVE = 2
 
 
 class RuleError(ValueError):
@@ -36,12 +44,49 @@ def transaction(path, write=False):
         connection.close()
 
 
+def rub(n):
+    return f"{n:,}\u00a0₽".replace(",", "\u00a0")
+
+
+def area(level):
+    return 6 if level == 1 else 15
+
+
+def rent(level):
+    """Аренда одной точки за день."""
+    return area(level) * METER // 30
+
+
+def tax(revenue):
+    """Налог с выручки. Копейки округляем до рубля: 50 и больше — вверх."""
+    return (revenue * TAX + 50) // 100
+
+
+def set_aside(path):
+    """Партию прежней версии не трогаем: переименовываем файл и начинаем новую."""
+    path = Path(path)
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(path, timeout=15)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        started = db.execute("SELECT 1 FROM sqlite_master WHERE name='game'").fetchone()
+    if not started or version == SAVE:
+        return
+    if version > SAVE:
+        raise RuntimeError("Сохранение создано более новой версией игры. Обновите файлы игры.")
+    kept, n = path.with_name(f"{path.stem}-v{version or 1}{path.suffix}"), 1
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{path.stem}-v{version or 1}-{n}{path.suffix}")
+    path.rename(kept)
+    logging.getLogger("uvicorn.error").warning("Правила игры изменились. Прежняя партия сохранена в %s", kept.name)
+
+
 def initialize(path):
-    db = sqlite3.connect(path, timeout=15)
-    try:
+    set_aside(path)
+    with closing(sqlite3.connect(path, timeout=15)) as db:
         db.executescript(SCHEMA.read_text(encoding="utf-8"))
-    finally:
-        db.close()
+        db.execute(f"PRAGMA user_version={SAVE}")
     with transaction(path, True) as db:
         if not db.execute("SELECT 1 FROM game").fetchone():
             db.execute("INSERT INTO game VALUES(1,1,1,0)")
@@ -49,31 +94,33 @@ def initialize(path):
 
 
 def limits(store, forecast):
-    # Держим запас минимум на полдня, пополняем минимум на полтора.
-    low = max(store["low"], ceil(forecast / 2))
+    # Заказ едет до утра. Держим запас минимум на день, пополняем минимум на полтора.
+    low = max(store["low"], ceil(forecast))
     target = max(store["target"], ceil(1.5 * forecast))
     return low, max(target, low + 1)
 
 
 def check_rule(low, target):
     if not 0 <= low < target <= 200:
-        raise RuleError("Запас должен быть выше порога и не больше 200 шт.")
+        raise RuleError("Запас должен быть выше порога и не больше 200 кг.")
 
 
-def plan_orders(products, cash):
-    """Решает, какие партии купить. Касса общая, позиции идут в порядке каталога.
+def plan_orders(products, cash, reserve=0):
+    """Решает, какие партии заказать. Касса общая, позиции идут в порядке каталога.
 
+    Товар в пути считаем вместе с остатком. reserve — деньги на вечерние аренду и налог.
     Чистая функция. По ней строится предварительный расчёт и проводится автозаказ.
     """
     plan = []
     for p in products:
-        units = p["target"] - p["qty"] if p["qty"] <= p["low"] else 0
+        have = p["qty"] + p["coming"]
+        units = p["target"] - have if have <= p["low"] else 0
         total = units * p["cost"]
-        missing = max(0, total - cash)
+        missing = max(0, total - max(0, cash - reserve))
         status = "enough" if not units else "blocked" if missing else "buy"
         if status == "buy":
             cash -= total
-        plan.append(dict(sku=p["sku"], title=p["title"], qty=p["qty"], low=p["low"],
+        plan.append(dict(sku=p["sku"], title=p["title"], qty=p["qty"], coming=p["coming"], low=p["low"],
                          target=p["target"], cost=p["cost"], units=units, total=total,
                          status=status, missing=missing, cash_after=cash))
     return plan
@@ -98,7 +145,9 @@ class Game:
         return self.one("SELECT * FROM stores WHERE id=?", sid)
 
     def stock(self, sid, rule=None):
-        rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples, s.first_offered
+        rows = self.rows("""SELECT p.*, s.qty, s.forecast, s.samples, s.first_offered,
+                                    (SELECT COALESCE(SUM(units),0) FROM orders o
+                                     WHERE o.store=s.store AND o.sku=s.sku) coming
                              FROM stock s JOIN products p USING(sku)
                              WHERE s.store=? ORDER BY p.rowid""", sid)
         rule = rule or self.store(sid)
@@ -111,18 +160,19 @@ class Game:
         """Единственная операция проведения. Сохраняем цены и остатки на момент записи."""
         balance = self.store(sid)["cash"] + amount
         if balance < 0:
-            raise RuleError(f"В кассе не хватает {-balance} ₽. Деньги не списаны.")
+            raise RuleError(f"В кассе не хватает {rub(-balance)}. Деньги не списаны.")
         after = None
         if sku is not None:
             row = self.one("SELECT qty FROM stock WHERE store=? AND sku=?", sid, sku)
             after = row["qty"] + movement
             if after < 0:
-                raise RuleError("Товара недостаточно. Пополните запас или пропустите заказ.")
+                raise RuleError("Товара недостаточно. Закажите его на завтра или пропустите покупателя.")
             if movement:
                 self.db.execute("UPDATE stock SET qty=? WHERE store=? AND sku=?", (after, sid, sku))
         self.db.execute("""UPDATE stores SET cash=?, earned=earned+?, served=served+?,
-                           wallet=wallet+? WHERE id=?""",
-                        (balance, profit, int(kind == "sale"), -amount if kind == "draw" else 0, sid))
+                           wallet=wallet+?, debt=debt+? WHERE id=?""",
+                        (balance, profit, int(kind == "sale"), -amount if kind == "draw" else 0,
+                         amount - profit if kind in DUES else 0, sid))
         self.db.execute("""INSERT INTO ledger(day,store,kind,sku,units,unit_price,movement,
                            stock_after,amount,cash_after,profit,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (self.day, sid, kind, sku, units, unit_price, movement, after,
@@ -130,17 +180,22 @@ class Game:
 
     def open_store(self, sid):
         first = sid == 1
-        self.db.execute("INSERT INTO stores(id,name) VALUES(?,?)",
-                        (sid, "У парка" if first else "У реки"))
+        # Филиал закупается сегодня, а торгует с завтрашнего утра, когда приедет товар.
+        self.db.execute("INSERT INTO stores(id,name,opened) VALUES(?,?,?)",
+                        (sid, "У парка" if first else "У реки", self.day + int(not first)))
         if first:
-            self.post(sid, "seed", 4000, "Стартовый капитал")
+            self.post(sid, "seed", CAPITAL, "Стартовый капитал")
         else:
             self.post(sid, "transfer_in", STEPS[2]["capital"], "Из точки «У парка»")
-        self.unlock(sid)
-        quantities = [14, 12, 8, 9] if first else [10, 10, 8, 8, 6, 6]
+        self.unlock(sid, tomorrow=not first)
+        quantities = [12, 14, 6, 6] if first else [16, 18, 7, 7, 3, 5]
         for p, qty in zip(self.stock(sid), quantities):
-            self.buy(sid, p["sku"], qty, note="Первая поставка")
-        self.new_queue(sid)
+            self.buy(sid, p["sku"], qty, note="Первая партия")
+        if first:
+            # Первую партию заказали накануне открытия.
+            self.db.execute("UPDATE orders SET placed=placed-1, arrives=arrives-1")
+            self.receive(sid)
+            self.new_queue(sid)
 
     def unlock(self, sid, *, tomorrow=False):
         # Расширение добавляет полки сразу, покупателей новых товаров — со следующего дня.
@@ -151,10 +206,12 @@ class Game:
 
     def new_queue(self, sid):
         rng = random.Random(811 * self.day + 37 * sid)
-        products = [p["sku"] for p in self.stock(sid)]
+        products = self.stock(sid)
+        weights = [p["weight"] for p in products]
         portraits = []
         for j in range(12 if self.level == 1 else 24):
-            avatar, sku, qty = rng.randrange(len(NAMES)), rng.choice(products), rng.randint(1, 4)
+            avatar, product = rng.randrange(len(NAMES)), rng.choices(products, weights)[0]
+            sku, qty = product["sku"], rng.randint(1, product["pack"])
             if (sid, self.day, j) == (1, 1, 0):
                 avatar, sku, qty = 0, "orange", 2
             if (sid, self.day) == (1, 1) and j < 4:
@@ -165,35 +222,74 @@ class Game:
             self.db.execute("INSERT INTO queue VALUES(?,?,?,?,?,?)",
                             (sid, j + 1, NAMES[avatar], avatar, sku, qty))
 
-    def buy(self, sid, sku, qty, *, note="Поставка вручную"):
+    def buy(self, sid, sku, qty, *, note="Заказ вручную", kind="buy"):
+        """Деньги уходят сразу, товар приезжает следующим утром отдельной записью."""
         p = self.one("""SELECT cost,title FROM stock JOIN products USING(sku)
                         WHERE store=? AND sku=?""", sid, sku)
         if qty <= 0:
             raise RuleError("Укажите положительное количество.")
-        self.post(sid, "buy", -p["cost"] * qty, note, sku=sku,
-                  units=qty, unit_price=p["cost"], movement=qty)
+        self.post(sid, kind, -p["cost"] * qty, note, sku=sku, units=qty, unit_price=p["cost"])
+        self.db.execute("INSERT INTO orders(store,sku,units,placed,arrives) VALUES(?,?,?,?,?)",
+                        (sid, sku, qty, self.day, self.day + 1))
 
-    def replenish(self, sid, only=None):
+    def receive(self, sid):
+        """Утро: всё заказанное накануне встаёт на полки."""
+        for r in self.rows("""SELECT o.sku, SUM(o.units) units, p.cost FROM orders o JOIN products p USING(sku)
+                              WHERE o.store=? AND o.arrives<=? GROUP BY o.sku ORDER BY p.rowid""", sid, self.day):
+            self.post(sid, "delivery", 0, "Оплачено при заказе", sku=r["sku"], units=r["units"],
+                      unit_price=r["cost"], movement=r["units"])
+        self.db.execute("DELETE FROM orders WHERE store=? AND arrives<=?", (sid, self.day))
+
+    def replenish(self, sid, *, evening=False):
+        """Вечером аренда и налог уже списаны. Днём оставляем на них деньги."""
         store = self.store(sid)
         if not store["auto"]:
             return
-        products = [p for p in self.stock(sid, store) if only in (None, p["sku"])]
-        for order in plan_orders(products, store["cash"]):
+        reserve = 0 if evening else self.dues(sid)["total"]
+        for order in plan_orders(self.stock(sid, store), store["cash"], reserve):
             if not order["units"]:
                 continue
-            reason = f"Остаток {order['qty']} ≤ {order['low']}. Цель {order['target']} шт."
-            fields = dict(sku=order["sku"], units=order["units"], unit_price=order["cost"])
+            coming = f" и {order['coming']} в пути" if order["coming"] else ""
+            reason = f"Остаток {order['qty']}{coming}, порог {order['low']}. Цель {order['target']} кг."
             if order["status"] == "buy":
-                self.post(sid, "auto", -order["total"], reason, movement=order["units"], **fields)
+                self.buy(sid, order["sku"], order["units"], note=reason, kind="auto")
             else:
-                self.post(sid, "blocked", 0,
-                          f"{reason} Не хватило денег на партию за {order['total']} ₽", **fields)
+                self.post(sid, "blocked", 0, f"{reason} Не хватило денег на партию за {rub(order['total'])}",
+                          sku=order["sku"], units=order["units"], unit_price=order["cost"])
+
+    def dues(self, sid):
+        """Сколько точка должна заплатить сегодня вечером."""
+        store = self.store(sid)
+        revenue = self.one("SELECT COALESCE(SUM(amount),0) n FROM ledger WHERE store=? AND day=? AND kind='sale'",
+                           sid, self.day)["n"]
+        due = dict(debt=store["debt"], rent=rent(self.level) if self.day >= store["opened"] else 0,
+                   tax=tax(revenue), revenue=revenue)
+        return dict(due, total=due["debt"] + due["rent"] + due["tax"])
+
+    def charge(self, sid):
+        """Закрытие дня: прежний долг, аренда, налог. Чего не хватило, переходит в долг."""
+        due = self.dues(sid)
+        for kind, note in (("debt", "Долг по аренде и налогу"),
+                           ("rent", f"{area(self.level)} м² по {rub(METER)} в месяц"),
+                           ("tax", f"{TAX}% с выручки {rub(due['revenue'])}")):
+            paid = min(due[kind], self.store(sid)["cash"])
+            if not due[kind] or kind == "debt" and not paid:
+                continue
+            if paid < due[kind]:
+                note += f". Не хватило {rub(due[kind] - paid)}" + (", записали в долг" if kind != "debt" else "")
+            self.post(sid, kind, -paid, note, profit=0 if kind == "debt" else -due[kind])
+
+    def available(self, sid):
+        """Сколько можно вывести: прибыль без прошлых выводов и вечерних платежей, но не больше кассы."""
+        store, due = self.store(sid), self.dues(sid)
+        return max(0, min(store["cash"] - due["total"],
+                          store["earned"] - store["wallet"] - due["rent"] - due["tax"]))
 
     def preview_rule(self, sid, enabled, low, target, everywhere=False):
         """Что сделает set_rule в этой версии игры. Только чтение."""
         check_rule(low, target)
-        cash = self.store(sid)["cash"]
-        lines = plan_orders(self.stock(sid, dict(low=low, target=target)), cash)
+        cash, reserve = self.store(sid)["cash"], self.dues(sid)["total"]
+        lines = plan_orders(self.stock(sid, dict(low=low, target=target)), cash, reserve)
         if not enabled:
             for line in lines:
                 line.update(status="off", units=0, total=0, missing=0, cash_after=cash)
@@ -204,7 +300,7 @@ class Game:
             others.append(dict(name=store["name"], total=plan["total"], cash_after=plan["cash_after"],
                                blocked=sum(p["status"] == "blocked" for p in plan["lines"])))
         return dict(others=others, revision=self.revision, day=self.day, enabled=enabled, lines=lines,
-                    cash=cash, total=cash - after, cash_after=after)
+                    cash=cash, reserve=reserve, total=cash - after, cash_after=after)
 
     def next_order(self, sid):
         row = self.db.execute("""SELECT q.*, p.title, p.price, p.cost, s.qty available
@@ -225,8 +321,6 @@ class Game:
                   sku=sku, units=qty, unit_price=price, movement=-qty if sold else 0,
                   profit=(price - order["cost"]) * qty if sold else 0)
         self.db.execute("DELETE FROM queue WHERE store=? AND ticket=?", (sid, order["ticket"]))
-        if sold:
-            self.replenish(sid, sku)
         return sold
 
     def learn(self, sid):
@@ -247,8 +341,10 @@ class Game:
                                WHERE store=? AND sku=?""", (prediction, sid, p["sku"]))
 
     def advance(self, days):
+        """Закрывает дни подряд. Останавливается раньше, если дальше точка только копила бы убытки."""
         ids = [s["id"] for s in self.rows("SELECT id FROM stores ORDER BY id")]
         sold = missed = 0
+        last, stop = self.day + days, ""
         for _ in range(days):
             for sid in ids:
                 while self.next_order(sid):
@@ -256,23 +352,45 @@ class Game:
                         sold += 1
                     else:
                         missed += 1
+                self.charge(sid)
                 self.learn(sid)
+                self.replenish(sid, evening=True)
             self.day += 1
             self.db.execute("UPDATE game SET day=?", (self.day,))
             for sid in ids:
-                self.replenish(sid)
+                self.receive(sid)
                 self.new_queue(sid)
-        return f"День {self.day}. Продаж за прогон: {sold}. Без товара ушли: {missed}."
+            stop = next(filter(None, map(self.trouble, ids)), "")
+            if stop and self.day < last:
+                stop = f" Симуляция остановлена. {stop}"
+                break
+        return f"День {self.day}. Продаж за прогон: {sold}. Без товара ушли: {missed}.{stop and ' ' + stop.strip()}"
+
+    def trouble(self, sid):
+        store = self.store(sid)
+        if store["debt"]:
+            return f"«{store['name']}»: не хватило денег на аренду и налог, долг {rub(store['debt'])}."
+        if not any(p["qty"] or p["coming"] for p in self.stock(sid)):
+            return f"«{store['name']}»: полки пусты, и ничего не заказано."
+        return ""
+
+    def invest(self, sid, amount):
+        """Выход из тупика: при долге владелец добавляет капитал. Это финансирование, а не доход."""
+        debt = self.store(sid)["debt"]
+        if not debt:
+            raise RuleError("Свои деньги нужны, только когда у точки есть долг.")
+        self.post(sid, "seed", amount, "Владелец внёс свои деньги")
+        self.post(sid, "debt", -min(debt, amount), "Долг по аренде и налогу")
 
     def order(self, sid, lines):
-        """Один заказ поставщику на несколько товаров. Либо приезжает целиком, либо отклоняется."""
+        """Один заказ поставщику на несколько товаров. Либо принят целиком, либо отклонён."""
         products = [p for p in self.stock(sid) if lines.get(p["sku"])]
         if not products or len(products) != len(lines):
             raise RuleError("Выберите товары из ассортимента этой точки.")
         total = sum(p["cost"] * lines[p["sku"]] for p in products)
         cash = self.store(sid)["cash"]
         if total > cash:
-            raise RuleError(f"Заказ стоит {total} ₽, в кассе {cash} ₽. Уменьшите заказ на {total - cash} ₽.")
+            raise RuleError(f"Заказ стоит {rub(total)}, в кассе {rub(cash)}. Уменьшите заказ на {rub(total - cash)}.")
         for p in products:
             self.buy(sid, p["sku"], lines[p["sku"]], note="Заказ поставщику")
         return total
@@ -283,15 +401,14 @@ class Game:
             raise RuleError("Переводить деньги можно после открытия второй точки.")
         source, other = self.store(sid), self.store(3 - sid)
         if not 0 < amount <= source["cash"]:
-            raise RuleError(f"В кассе «{source['name']}» только {source['cash']} ₽.")
+            raise RuleError(f"В кассе «{source['name']}» только {rub(source['cash'])}.")
         self.post(sid, "transfer_out", -amount, f"В точку «{other['name']}»")
         self.post(other["id"], "transfer_in", amount, f"Из точки «{source['name']}»")
         return other["name"]
 
     def withdraw(self, sid, amount):
-        s = self.store(sid)
-        if amount <= 0 or amount > min(s["cash"], s["earned"] - s["wallet"]):
-            raise RuleError("Вывод ограничен кассой и ещё не выведенной прибылью.")
+        if not 0 < amount <= self.available(sid):
+            raise RuleError("Можно вывести только заработанное, оставив деньги на аренду и налог.")
         self.post(sid, "draw", -amount, "В личный кошелёк игрока")
 
     def grow(self):
@@ -299,16 +416,18 @@ class Game:
         step = STEPS.get(self.level)
         if not step or s["served"] < step["goal"] or s["cash"] < step["fee"] + step["capital"]:
             raise RuleError("Пока не выполнены условия расширения.")
+        if s["debt"]:
+            raise RuleError(f"Сначала погасите долг по аренде и налогу: {rub(s['debt'])}.")
         self.post(1, "grow", -step["fee"], step["title"], profit=-step["fee"])
         self.level += 1
         self.db.execute("UPDATE game SET level=?", (self.level,))
         if self.level == 2:
             self.unlock(1, tomorrow=True)
             self.replenish(1)
-            return "Магазин открыт. Добавлены клубника и лимоны. Завтра придут 24 покупателя."
+            return "Магазин открыт. Завтра придут 24 покупателя, в том числе за клубникой и лимонами."
         self.post(1, "transfer_out", -step["capital"], "В точку «У реки»")
         self.open_store(2)
-        return "Сеть открыта. У филиала своя касса, склад и настройки заказа."
+        return "Филиал снят и закупился. Торговля начнётся завтра утром, когда приедет товар."
 
     def set_rule(self, sid, enabled, low, target, everywhere=False):
         check_rule(low, target)
@@ -323,4 +442,4 @@ class Game:
 
     def reset_forecast(self, sid):
         self.db.execute("UPDATE stock SET forecast=?,samples=0 WHERE store=?", (INITIAL, sid))
-        self.post(sid, "reset", 0, f"Прогноз снова {INITIAL} шт. для каждого товара")
+        self.post(sid, "reset", 0, f"Прогноз снова {INITIAL} кг для каждого товара")

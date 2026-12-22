@@ -1,8 +1,8 @@
-import {street,town,pixel,deliver} from './art.js'
+import {street,town,pixel,deliver,depart} from './art.js'
 import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.js'
 
 // Номер растёт вместе с полями ответа сервера. Старый процесс узнаём сразу, а не по странному поведению.
-const BUILD=2
+const BUILD=3
 const $=sel=>document.querySelector(sel)
 const main=$('#main'), modal=$('#dialog')
 let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
@@ -84,6 +84,7 @@ async function act(route,data={}){
     // Заказ оформляют на другой вкладке. Возвращаемся к прилавку, чтобы увидеть поставку.
     if(route==='order'){tab='shop';window.scrollTo(0,0)}
     for(const [store,cargo] of Object.entries(res.delivery??{}))deliver(store,cargo)
+    for(const s of state.stores)if(s.coming)depart(s.id)
     render()
     notify(res.message)
     if(route==='grow'&&state.level===3)show('branch')
@@ -124,28 +125,33 @@ function toolbar(){
 }
 function orderCard(){
   const o=state.order
+  if(!o&&state.store.opened>state.day)return `<div class="order"><div class="face">${ic('clock',26)}</div>
+    <div class="request"><b>Открываемся завтра</b><div>Утром приедет первая партия, и придут покупатели.</div></div>
+    ${btn('tomorrow','Дальше '+ic('arrow'),'orange')}</div>`
   if(!o)return `<div class="order"><div class="face">${ic('check',26)}</div>
     <div class="request"><b>Все обслужены</b><div>Новая очередь появится завтра.</div></div>
     ${btn('tomorrow','Дальше '+ic('arrow'),'orange')}</div>`
-  const enough=o.available>=o.qty
+  const enough=o.available>=o.qty, coming=state.stock.find(p=>p.sku===o.sku).coming
   return `<div class="order"><div class="face face${o.avatar}">${pixel(o.avatar,49)}</div>
     <div class="request"><b>${o.buyer}</b>
-      <div class="need">${pixel(o.sku,23)} ${o.title} <b>× ${o.qty}</b>
+      <div class="need">${pixel(o.sku,23)} ${o.title} <b>${o.qty} кг</b>
       ${enough?`<span class="price">по ${money(o.price)}</span>`:''}</div>
-      ${enough?'':`<small class="negative">в наличии ${o.available} шт.</small>`}</div>
+      ${enough?'':`<small class="negative">в наличии ${o.available} кг${coming?`, утром приедет ${coming}`:''}</small>`}</div>
     <div class="deal">${btn('skip','Пропустить','plain')}
-    ${enough?btn('sell','Продать за '+money(o.qty*o.price),'orange'):btn('buy:'+o.sku,'Докупить товар','orange')}</div></div>`
+    ${enough?btn('sell','Продать за '+money(o.qty*o.price),'orange'):btn('buy:'+o.sku,'Заказать на завтра','orange')}</div></div>`
 }
 function cashCard(){
-  const d=state.today
+  const d=state.today, due=state.store.due
   return `<section class="card cash">
     <div class="between"><span class="cashTitle">${ic('wallet',19)} Касса</span>
     ${btn('wallet','Вывести '+ic('up',15),'light mini')}</div>
     <div class="amount">${money(state.store.cash)}</div>
     <div class="cashFigures">
     ${metric('Выручка за день',money(d.revenue),'positive')}
-    ${metric('Расходы за день',money(d.purchases+d.fees),'negative')}
-    </div></section>`
+    ${metric('Расходы за день',money(d.purchases+d.fees+d.dues),'negative')}
+    </div>
+    <div class="due">${due.debt?pair('<span class="negative">Долг</span>',`<span class="negative">${money(due.debt)}</span>`)+btn('invest','Внести свои деньги','wide mini'):''}
+    ${pair('Вечером: аренда '+money(due.rent)+', налог '+money(due.tax),money(due.total))}</div></section>`
 }
 function goal(){
   const g=state.growth, s=state.store
@@ -156,6 +162,7 @@ function goal(){
     <h2>${g.title}</h2>
     ${pair('Покупатели',num(s.served)+' / '+g.goal)}${progress(s.served,g.goal)}
     ${pair('Нужно в кассе',money(cost)+(s.cash>=cost?ic('check',16):''))}
+    ${pair('Аренда',state.level===1?`${money(state.rent)} → ${money(state.next_rent)} в день`:`ещё ${money(state.next_rent)} в день`)}
     ${btn('grow',can?'Расширить бизнес '+ic('arrow'):'Условия и возможности '+ic('right',16),can?'wide green':'more')}</section>`
 }
 function townCard(){
@@ -167,15 +174,15 @@ function townCard(){
     <div class="between"><h2>Городок</h2><span class="tag">${network?'2 точки':'1 точка'}</span></div>
     <div class="map"><canvas width="184" height="100" role="img" aria-label="Карта городка: парк слева, река справа"></canvas>${pins}</div>
     <div class="branches">${state.stores.map(x=>`<div><b>${x.name}</b><strong>${money(x.cash)}</strong>
-      <small>В очереди ${x.queue} · ${x.empty?`<span class="negative">пустых полок: ${x.empty}</span>`:'товар есть на всех полках'} · автозаказ ${x.auto?'включён':'выключен'}</small></div>`).join('')}
+      <small>${x.debt?`<span class="negative">Долг ${money(x.debt)}</span> · `:''}${x.opened>state.day?'Откроется завтра · ':`В очереди ${x.queue} · `}${x.opened>state.day?'товар в пути':x.empty?`<span class="negative">пустых полок: ${x.empty}</span>`:'товар есть на всех полках'} · автозаказ ${x.auto?'включён':'выключен'}</small></div>`).join('')}
     ${network?btn('transfer','Перевести деньги между кассами','link'):''}</div></section>`
 }
 function recent(){
   return `<section class="card recent">
     <div class="between"><h2>Операции</h2>${btn('tab:journal','Все '+ic('arrow',15),'link')}</div>
-    ${state.recent.map(r=>`<div class="entry"><div class="square ${tint(r.amount)}">${ic(r.kind==='auto'?'bolt':r.amount>0?'down':r.amount<0?'up':'clock',17)}</div>
-    <div><b>${state.titles[r.kind]}</b><small>${r.title?r.title+' × '+r.units:esc(r.note)}</small></div>
-    <strong class="${tint(r.amount)}">${signed(r.amount)}</strong></div>`).join('')}
+    ${state.recent.map(r=>`<div class="entry"><div class="square ${tint(r.amount)}">${ic(r.kind==='auto'?'bolt':r.kind==='delivery'?'box':r.amount>0?'down':r.amount<0?'up':'clock',17)}</div>
+    <div><b>${state.titles[r.kind]}</b><small>${r.title?r.title+', '+r.units+' кг':esc(r.note)}</small></div>
+    ${r.kind==='delivery'?`<strong>+${r.units} кг</strong>`:`<strong class="${tint(r.amount)}">${signed(r.amount)}</strong>`}</div>`).join('')}
     </section>`
 }
 function inventory(){
@@ -190,7 +197,7 @@ function inventory(){
       ${btn('tab:supply',ic('cart',16)+'Заказ поставщику','mini')}
       ${btn('auto',ic('bolt',16)+'Автозаказ <i class="toggle"></i>',state.store.auto?'mini auto on':'mini auto','aria-pressed="'+!!state.store.auto+'"')}
     </div></div>
-    <div class="scroll"><table class="items"><thead><tr><th>Товар</th><th>Остаток</th><th>Закупка</th><th>Продажа</th><th></th></tr></thead>
+    <div class="scroll"><table class="items"><thead><tr><th>Товар</th><th>Остаток</th><th>Закупка, кг</th><th>Продажа, кг</th><th></th></tr></thead>
     <tbody id="products"></tbody></table></div></section>`
 }
 // Запас в днях при спросе из прогноза. Понятнее, чем штуки без сравнения.
@@ -202,9 +209,9 @@ function productRows(){
   })
   $('#products').innerHTML=rows.map(p=>`<tr>
     <td><div class="fruit">${pixel(p.sku,32)}<b>${p.title}</b></div></td>
-    <td><div class="quantity ${p.qty<=p.low?'warning':''}">${p.qty} шт.${progress(p.qty,p.target)}</div><small><span>${lasts(p)}</span>${state.store.auto?`<span class="ruleNote">Автозаказ: ${p.low} → ${p.target}</span>`:''}</small></td>
+    <td><div class="quantity ${p.qty<=p.low?'warning':''}">${p.qty} кг${progress(p.qty,p.target)}</div><small><span>${lasts(p)}</span>${p.coming?`<span class="coming">едет ${p.coming} кг</span>`:''}${state.store.auto?`<span class="ruleNote">Автозаказ: ${p.low} → ${p.target}</span>`:''}</small></td>
     <td>${money(p.cost)}</td><td>${money(p.price)}</td>
-    <td>${btn('buy:'+p.sku,ic('plus',15)+'Закупить','mini','aria-label="Закупить '+p.title+'"')}</td></tr>`).join('')||
+    <td>${btn('buy:'+p.sku,ic('plus',15)+'Заказать','mini','aria-label="Заказать '+p.title+'"')}</td></tr>`).join('')||
     '<tr><td class="empty" colspan="5">Подходящих товаров нет</td></tr>'
 }
 function render(){
@@ -243,7 +250,7 @@ function render(){
 
 function journal(){
   const types=Object.entries(state.titles).map(([key,t])=>`<option value="${key}">${t}</option>`).join('')
-  const groups=[['supply','Закупки и отказы'],['lost','Ушли без покупки'],['money','Деньги бизнеса']]
+  const groups=[['supply','Заказы и поставки'],['dues','Аренда и налоги'],['lost','Ушли без покупки'],['money','Деньги бизнеса']]
   return `<section class="card ledger"><div class="filters">
     <div class="search">${ic('search',17)}<input type="search" maxlength="70" id="ledgerSearch" aria-label="Поиск записей" placeholder="Товар, имя или номер" value="${esc(query)}"></div>
     <select id="kind" aria-label="Вид операции"><option value="">Все операции</option>
@@ -264,16 +271,16 @@ async function refreshJournal(){
     page=current
     el.innerHTML=`<div class="figures">
       ${metric('Записей',num(d.n))}${metric('Выручка',money(d.revenue),'positive')}
-      ${metric('Расходы',money(d.purchases+d.fees),'negative')}${metric('Выведено',money(d.withdrawals))}
+      ${metric('Расходы',money(d.purchases+d.fees+d.dues),'negative')}${metric('Выведено',money(d.withdrawals))}
       ${metric('Прибыль',money(d.profit))}${metric('Изменение кассы',signed(d.net))}</div>
-      <details class="caption"><summary>Как посчитаны итоги</summary><p>Учтены все отобранные записи.${d.n?` Расходы: ${money(d.purchases)} поставок + ${money(d.fees)} за расширение. ${profitFormula(d)}.`:''}</p>
-      <p>Поставка сразу уменьшает кассу, а в прибыль попадает только при продаже товара. Разбор по товарам и дням — на вкладке «Отчёты».</p></details>
+      <details class="caption"><summary>Как посчитаны итоги</summary><p>Учтены все отобранные записи.${d.n?` Расходы: ${money(d.purchases)} за товар + ${money(d.dues)} аренда и налог + ${money(d.fees)} за расширение. ${profitFormula(d)}.`:''}</p>
+      <p>Заказ сразу уменьшает кассу. Утром поставка увеличивает остаток. В прибыль закупочная цена попадает при продаже. Аренда и налог списываются вечером. Разбор по товарам и дням — на вкладке «Отчёты».</p></details>
       ${rows.length?`<div class="scroll"><table class="transactions"><thead><tr>
-        <th>День</th><th>Операция</th><th>Товар</th><th>Склад, шт.</th>
+        <th>День</th><th>Операция</th><th>Товар</th><th>Склад, кг</th>
         <th>Сумма</th><th>Касса после</th><th>№</th></tr></thead>
         <tbody>${rows.map((r,i)=>`<tr class="${i&&rows[i-1].day!==r.day?'newDay':''}"><td><span class="${i&&rows[i-1].day===r.day?'muted':'dayMark'}">${r.day}</span></td>
         <td><b class="kind k-${r.kind}">${state.titles[r.kind]}</b><small>${esc(r.note)}</small></td>
-        <td>${r.title?`<div class="fruit">${pixel(r.sku,26)}<div>${r.title}<small>${r.units} × ${money(r.unit_price)}</small></div></div>`:'—'}</td>
+        <td>${r.title?`<div class="fruit">${pixel(r.sku,26)}<div>${r.title}<small>${r.units} кг × ${money(r.unit_price)}</small></div></div>`:'—'}</td>
         <td>${r.movement?`${r.stock_after-r.movement} → ${r.stock_after}`:r.sku?`<span class="muted">${r.stock_after}, без изменений</span>`:'—'}</td>
         <td class="${tint(r.amount)}"><b>${r.amount?signed(r.amount):'—'}</b></td><td>${money(r.cash_after)}</td>
         <td class="muted">${r.id}</td></tr>`).join('')}</tbody></table></div>
@@ -289,25 +296,25 @@ function supply(){
   const s=state.store
   return `<section class="card explanation autoState ${s.auto?'on':''}"><div>
     <h2>${ic('bolt',20)} Автозаказ ${s.auto?'включён':'выключен'}</h2>
-    <p>${s.auto?'Магазин сам заказывает товар, когда остаток опускается до порога. Порог и цель для каждого товара — в таблице.':
-    'Сейчас товар приезжает, только если заказать его вручную. Включите автозаказ, и магазин будет сам пополнять полки.'}</p>
+    <p>${s.auto?'Вечером магазин сам заказывает товар, которого осталось не больше порога. Утром он уже на полках.':
+    'Товар едет до утра, поэтому заказывать нужно накануне. Включите автозаказ, и магазин будет делать это сам каждый вечер.'}</p>
     </div><div>${btn('auto',s.auto?'Изменить правило':'Включить автозаказ',s.auto?'':'green')}</div></section>
     <section class="card orderSheet"><div class="between invTitle"><h2>Заказ поставщику</h2>
       <span class="muted">Касса «${s.name}»: <b>${money(s.cash)}</b></span></div>
-    <div class="scroll"><table class="sheet"><thead><tr><th>Товар</th><th>Остаток</th><th>Спрос в день</th><th>Хватит</th><th>Порог → цель</th><th>Заказать, шт.</th><th>Сумма</th></tr></thead>
+    <div class="scroll"><table class="sheet"><thead><tr><th>Товар</th><th>Остаток</th><th>Едет</th><th>Спрос в день</th><th>Порог → цель</th><th>Заказать, кг</th><th>Сумма</th></tr></thead>
     <tbody>${state.stock.map(p=>`<tr data-sku="${p.sku}">
-      <td><div class="fruit">${pixel(p.sku,30)}<div><b>${p.title}</b><small>${money(p.cost)} за шт.</small></div></div></td>
-      <td data-label="Остаток"><span class="${p.qty<=p.low?'negative':''}">${p.qty} шт.</span></td>
-      <td data-label="Спрос в день">${num(p.forecast)}</td>
-      <td data-label="Хватит">${lasts(p)}</td>
+      <td><div class="fruit">${pixel(p.sku,30)}<div><b>${p.title}</b><small>${money(p.cost)} за кг</small></div></div></td>
+      <td data-label="Остаток"><span class="${p.qty<=p.low?'negative':''}">${p.qty} кг</span> <small>${lasts(p)}</small></td>
+      <td data-label="Едет">${p.coming?p.coming+' кг':'—'}</td>
+      <td data-label="Спрос в день">${num(p.forecast)} кг</td>
       <td data-label="Порог → цель">${p.low} → ${p.target}</td>
-      <td><input type="number" inputmode="numeric" class="orderQty" name="${p.sku}" min="0" max="200" value="${advised(p)}" aria-label="${p.title}, заказать штук"></td>
+      <td><input type="number" inputmode="numeric" class="orderQty" name="${p.sku}" min="0" max="200" value="${advised(p)}" aria-label="${p.title}, заказать килограммов"></td>
       <td class="lineSum"></td></tr>`).join('')}</tbody></table></div>
-    <div class="orderFoot"><p>Подставили количество для товаров, у которых остаток не выше порога: столько же заказал бы автозаказ. Числа можно менять.</p>
+    <div class="orderFoot"><p>Товар приедет завтра утром, деньги спишутся сразу. Количество подставлено по правилу автозаказа с учётом товара в пути. Числа можно менять.</p>
       <div id="orderTotal" role="status"></div>${btn('order','Заказать','orange')}</div></section>
     <details class="why" ${needForecast?'open':''}><summary>Откуда берутся спрос, порог и цель</summary>${forecast()}</details>`
 }
-const advised=p=>p.qty<=p.low?p.target-p.qty:0
+const advised=p=>p.qty+p.coming<=p.low?p.target-p.qty-p.coming:0
 function orderLines(){
   const inputs=[...document.querySelectorAll('.orderQty')]
   return {valid:inputs.every(x=>x.validity.valid&&x.value!==''),lines:Object.fromEntries(inputs.filter(x=>Number(x.value)>0).map(x=>[x.name,Number(x.value)]))}
@@ -320,10 +327,10 @@ function orderTotal(){
     total+=sum
     $(`tr[data-sku="${p.sku}"] .lineSum`).textContent=sum?money(sum):'—'
   }
-  const missing=total-state.store.cash
+  const missing=total-state.store.cash, due=state.store.due.total
   $('#orderTotal').innerHTML=!valid?'<span class="negative">Количество — целое число от 0 до 200.</span>':
     missing>0?`<span class="negative">В кассе не хватает ${money(missing)}. Уменьшите заказ.</span>`:
-    total?`Останется в кассе <b>${money(-missing)}</b>`:'Ничего не выбрано'
+    total?`Останется в кассе <b>${money(-missing)}</b>${-missing<due?`<br><small class="negative">Вечером нужно ${money(due)} на аренду и налог. Недостающее должна дать выручка.</small>`:''}`:'Ничего не выбрано'
   button.disabled=!valid||missing>0||!total
   button.textContent=total&&valid?'Заказать на '+money(total):'Заказать'
 }
@@ -331,17 +338,17 @@ function forecast(){
   const max=Math.max(12,...state.stock.flatMap(p=>[p.forecast,...p.history.map(h=>h.demand)]))
   return `<section class="card explanation"><div>
     <h2>Прогноз спроса</h2>
-    <p>Берём 60% прошлой оценки и 40% запросов за закрытый день. Считаем и отказы. Начальная оценка — ${state.initial} шт. в день.</p>
-    <p>Порог — минимум половина прогноза, цель — полтора прогноза. Округляем вверх и учитываем ваши настройки.</p>
+    <p>Берём 60% прошлой оценки и 40% запросов за закрытый день. Считаем и отказы. Начальная оценка — ${state.initial} кг в день.</p>
+    <p>Товар едет до утра, поэтому порог — минимум прогноз на день, цель — полтора прогноза. Округляем вверх и учитываем ваши настройки.</p>
     </div><div>${btn('reset',ic('reset',16)+'Сбросить прогноз')}</div></section>
     <div class="forecastGrid">${state.stock.map(p=>{
       const h=p.history[0], learned=p.samples>0
       return `<section class="card prediction">
-        <div class="between"><h2 class="fruit">${pixel(p.sku,36)}${p.title}</h2><span class="tag">${num(p.forecast)} шт./день</span></div>
+        <div class="between"><h2 class="fruit">${pixel(p.sku,36)}${p.title}</h2><span class="tag">${num(p.forecast)} кг/день</span></div>
         <div class="bars">${[['Запросили',h?.demand||0],['Продано',h?.sold||0],['Прогноз',p.forecast]].map(([name,v])=>`<div><span>${name}</span>${progress(v,max)}<b>${num(v)}</b></div>`).join('')}</div>
         <p class="calc">${learned?`День ${h.day} · ${num(h.previous)} × 0,6 + ${h.demand} × 0,4 → <b>${num(h.forecast)}</b>`:
         h?'Прогноз сброшен. Выше — факты последнего дня.':'Пока нет закрытых дней. Действует базовый прогноз.'}</p>
-        ${pair('Порог → запас',p.low+' → '+p.target+' шт.')}
+        ${pair('Порог → запас',p.low+' → '+p.target+' кг')}
         ${h?`<details><summary>Последние наблюдения</summary>
           <table><thead><tr><th>День</th><th>Спрос</th><th>Продано</th><th>Прогноз</th></tr></thead>
           <tbody>${p.history.map(r=>`<tr><td>${r.day}</td><td>${r.demand}</td><td>${r.sold}</td><td>${num(r.forecast)}</td></tr>`).join('')}</tbody></table></details>`:''}
@@ -363,11 +370,11 @@ function drawRecap(){
   if(!el)return
   if(!recap){el.innerHTML='';return}
   const d=recap.totals
-  const missed=recap.products.filter(p=>p.lost_units).map(p=>`${p.title.toLowerCase()} ${p.lost_units} шт.`).join(', ')
+  const missed=recap.products.filter(p=>p.lost_units).map(p=>`${p.title.toLowerCase()} ${p.lost_units} кг`).join(', ')
   el.innerHTML=`<section class="card recap" role="status"><div class="between"><h2>Итоги: ${span(recap.start,recap.end)}</h2>
     ${btn('recapClose',ic('x',18),'circle','aria-label="Скрыть итоги"')}</div>
     <div class="recapRow">${metric('Выручка',money(d.revenue))}${metric('Прибыль',money(d.profit),d.profit<0?'negative':'positive')}
-    ${metric('Купили',num(d.receipts)+' чел.')}${metric('Ушли без товара',num(d.lost)+' чел.',d.lost?'negative':'')}
+    ${metric('Аренда и налог',money(d.rent+d.tax))}${metric('Купили',num(d.receipts)+' чел.')}${metric('Ушли без товара',num(d.lost)+' чел.',d.lost?'negative':'')}
     ${btn('recapReport','Подробный отчёт '+ic('arrow',16))}</div>
     ${missed?`<p>Не хватило: ${missed}. ${btn('tab:supply','Заказать товар','link')}</p>`:''}</section>`
 }
@@ -407,9 +414,9 @@ function reportBody(r){
   const tile=(label,value,note,cls='')=>`<section class="card tile"><div>${label}</div><b class="${cls}">${value}</b><small>${note}</small></section>`
   return `<div class="tiles">
     ${tile('Выручка',money(d.revenue),d.receipts?`Чеков: ${num(d.receipts)}, средний ${money(Math.round(d.revenue/d.receipts))}`:'Продаж не было')}
-    ${tile('Прибыль',money(d.profit),d.fees?`После ${money(d.fees)} за расширение`:`С каждых 100 ₽ выручки — ${d.revenue?num(Math.round(d.profit*100/d.revenue)):0} ₽`,d.profit<0?'negative':'positive')}
-    ${tile('Заплатили поставщикам',money(d.purchases),`Приехало ${num(d.bought)} шт., продано ${num(d.sold)}`)}
-    ${tile('Не продали из-за пустых полок',money(d.lost_amount),d.lost?`Ушли без товара: ${num(d.lost)} чел., ${num(d.lost_units)} шт.`:'Товара хватило всем',d.lost?'negative':'')}
+    ${tile('Прибыль',money(d.profit),`После аренды и налога${d.fees?` и ${money(d.fees)} за расширение`:''}`,d.profit<0?'negative':'positive')}
+    ${tile('Заплатили поставщикам',money(d.purchases),`Заказано ${num(d.bought)} кг, приехало ${num(d.delivered)}`)}
+    ${tile('Не продали из-за пустых полок',money(d.lost_amount),d.lost?`Ушли без товара: ${num(d.lost)} чел., ${num(d.lost_units)} кг`:'Товара хватило всем',d.lost?'negative':'')}
     </div>
     ${r.advice.length?`<section class="card advice"><h2>На что обратить внимание</h2><ul>${r.advice.map(x=>`<li class="${x.tone}">${ic(x.tone==='bad'?'bell':'check',18)}<span>${esc(x.text)}</span></li>`).join('')}</ul>
       ${r.advice.some(x=>x.action==='supply')?btn('tab:supply','Перейти к закупкам '+ic('arrow',16),'green'):''}</section>`:''}
@@ -418,31 +425,34 @@ function reportBody(r){
       ${line('Выручка от продаж',money(d.revenue))}
       ${line('Закупочная цена проданного',minus(d.cost_of_sales))}
       ${line(`Валовая прибыль <small>${share(gross,d.revenue)} от выручки</small>`,money(gross),'sum')}
-      ${line('Расширение бизнеса',minus(d.fees))}
+      ${line('Аренда',minus(d.rent))}
+      ${line(`Налог <small>${state.tax_rate}% с выручки</small>`,minus(d.tax))}
+      ${d.fees?line('Расширение бизнеса',minus(d.fees)):''}
       ${line('Прибыль',money(d.profit),'sum total')}
       <p>Валовая прибыль — выручка без закупочной цены. Товар попадает в расчёт, когда его продали, а не когда привезли.</p></section>
     <section class="card statement"><h2>Что стало с деньгами в кассе</h2>
       ${line('Было на начало',money(d.opening))}
-      ${d.capital?line('Стартовый капитал',signed(d.capital)):''}
+      ${d.capital?line('Внесённый капитал',signed(d.capital)):''}
       ${line('Получили от покупателей',signed(d.revenue))}
       ${line('Заплатили поставщикам',minus(d.purchases))}
+      ${line('Заплатили аренду и налог',minus(d.dues))}
       ${d.fees?line('Расширение бизнеса',minus(d.fees)):''}
       ${one&&d.transfers?line('Переводы между точками',signed(d.transfers)):''}
       ${d.withdrawals?line('Забрали в кошелёк',minus(d.withdrawals)):''}
       ${line('Стало',money(d.closing),'sum total')}
-      <p>Ещё ${money(r.inventory_cost)} сейчас лежит в товаре на полках по закупочной цене.</p></section></div>
+      <p>Ещё ${money(r.inventory_cost)} сейчас лежит в товаре на полках${r.coming_cost?` и ${money(r.coming_cost)} в товаре, который едет`:''}.${r.debt?` <span class="negative">Долг по аренде и налогу ${money(r.debt)}.</span>`:''}</p></section></div>
     ${daysCard(r)}
     <section class="card tableCard"><div class="between"><h2>Товары</h2><span class="muted">По убыванию прибыли</span></div>
-      <div class="scroll"><table class="reportTable"><thead><tr><th>Товар</th><th>Продано</th><th>Выручка</th><th>Валовая прибыль</th><th>Маржа</th><th>Не хватило</th><th>Закуплено</th><th>Остаток сейчас</th></tr></thead>
+      <div class="scroll"><table class="reportTable"><thead><tr><th>Товар</th><th>Продано</th><th>Выручка</th><th>Валовая прибыль</th><th>Маржа</th><th>Не хватило</th><th>Приехало</th><th>Остаток сейчас</th></tr></thead>
       <tbody>${[...r.products].sort((x,y)=>y.profit-x.profit).map(p=>`<tr><td><div class="fruit">${pixel(p.sku,26)}<b>${p.title}</b></div></td>
-        <td>${num(p.sold)} шт.</td><td>${money(p.revenue)}</td><td><b>${money(p.profit)}</b></td><td>${share(p.profit,p.revenue)}</td>
-        <td>${p.lost_units?`<span class="negative">${num(p.lost_units)} шт. · ${money(p.lost_amount)}</span>`:'<span class="muted">нет</span>'}</td>
-        <td>${num(p.bought)} шт.</td><td>${num(p.qty)} шт. <small>${lasts(p)}</small></td></tr>`).join('')}</tbody>
-      <tfoot><tr><td>Всего</td><td>${num(d.sold)} шт.</td><td>${money(d.revenue)}</td><td>${money(gross)}</td><td>${share(gross,d.revenue)}</td>
-        <td>${d.lost_units?num(d.lost_units)+' шт. · '+money(d.lost_amount):'нет'}</td><td>${num(d.bought)} шт.</td><td>${num(r.products.reduce((n,p)=>n+p.qty,0))} шт.</td></tr></tfoot></table></div></section>
+        <td>${num(p.sold)} кг</td><td>${money(p.revenue)}</td><td><b>${money(p.profit)}</b></td><td>${share(p.profit,p.revenue)}</td>
+        <td>${p.lost_units?`<span class="negative">${num(p.lost_units)} кг · ${money(p.lost_amount)}</span>`:'<span class="muted">нет</span>'}</td>
+        <td>${num(p.delivered)} кг</td><td>${num(p.qty)} кг <small>${lasts(p)}${p.coming?`, едет ${num(p.coming)}`:''}</small></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td>Всего</td><td>${num(d.sold)} кг</td><td>${money(d.revenue)}</td><td>${money(gross)}</td><td>${share(gross,d.revenue)}</td>
+        <td>${d.lost_units?num(d.lost_units)+' кг · '+money(d.lost_amount):'нет'}</td><td>${num(d.delivered)} кг</td><td>${num(r.products.reduce((n,p)=>n+p.qty,0))} кг</td></tr></tfoot></table></div></section>
     ${r.stores.length>1?`<section class="card tableCard"><div class="between"><h2>Сравнение точек</h2></div>
-      <div class="scroll"><table class="reportTable"><thead><tr><th>Точка</th><th>Выручка</th><th>Прибыль</th><th>Чеков</th><th>Средний чек</th><th>Ушли без товара</th><th>Касса сейчас</th><th>Товар на полках</th></tr></thead>
-      <tbody>${r.stores.map(x=>`<tr><td><b>${x.name}</b></td><td>${money(x.revenue)}</td><td><b>${money(x.profit)}</b></td><td>${num(x.receipts)}</td>
+      <div class="scroll"><table class="reportTable"><thead><tr><th>Точка</th><th>Выручка</th><th>Аренда и налог</th><th>Прибыль</th><th>Чеков</th><th>Средний чек</th><th>Ушли без товара</th><th>Касса сейчас</th><th>Товар на полках</th></tr></thead>
+      <tbody>${r.stores.map(x=>`<tr><td><b>${x.name}</b></td><td>${money(x.revenue)}</td><td>${money(x.rent+x.tax)}</td><td><b>${money(x.profit)}</b></td><td>${num(x.receipts)}</td>
         <td>${x.receipts?money(Math.round(x.revenue/x.receipts)):'—'}</td><td>${x.lost?`<span class="negative">${num(x.lost)} чел.</span>`:'<span class="muted">нет</span>'}</td>
         <td>${money(x.cash)}</td><td>${money(x.inventory_cost)}</td></tr>`).join('')}</tbody></table></div></section>`:''}`
 }
@@ -452,11 +462,11 @@ function daysCard(r){
   if(r.days.length<2)return ''
   for(let i=0;i<r.days.length;i+=size){
     const part=r.days.slice(i,i+size), sum=k=>part.reduce((n,x)=>n+x[k],0)
-    bars.push({from:part[0].day,to:part.at(-1).day,revenue:sum('revenue'),cost:sum('cost_of_sales'),receipts:sum('receipts'),lost:sum('lost')})
+    bars.push({from:part[0].day,to:part.at(-1).day,revenue:sum('revenue'),cost:sum('cost_of_sales'),dues:sum('rent')+sum('tax'),profit:sum('profit'),receipts:sum('receipts'),lost:sum('lost')})
   }
   const top=Math.max(1,...bars.map(x=>x.revenue)), step=[1,1.5,2,2.5,3,4,5,7.5,10].map(k=>k*10**Math.floor(Math.log10(top/2)||0)).find(k=>k*2>=top)||top/2
   const max=step*2, every=Math.ceil(bars.length/10)
-  const info=x=>[['Выручка',money(x.revenue)],['Закупочная цена',money(x.cost)],['Валовая прибыль',money(x.revenue-x.cost)],['Чеков',num(x.receipts)],['Ушли без товара',num(x.lost)]]
+  const info=x=>[['Выручка',money(x.revenue)],['Закупочная цена',money(x.cost)],['Валовая прибыль',money(x.revenue-x.cost)],['Аренда и налог',money(x.dues)],['Прибыль',money(x.profit)],['Чеков',num(x.receipts)],['Ушли без товара',num(x.lost)]]
   return `<section class="card daysCard"><div class="between"><h2>Выручка по ${size>1?'неделям':'дням'}</h2>
     <div class="legend"><span class="keyCost">Закупочная цена проданного</span><span class="keyGain">Валовая прибыль</span></div></div>
     <div class="chart"><div class="axis">${[max,step,0].map(v=>`<span>${num(v)}</span>`).join('')}</div>
@@ -481,10 +491,10 @@ function show(name,key){
   const s=state.store, g=state.growth
   if(name==='buy'){
     const p=state.stock.find(p=>p.sku===key)
-    box('Принять поставку',`<div class="fruit big">${pixel(key,40)}<b>${p.title}</b> · ${money(p.cost)} за шт.</div>
+    box('Заказать на завтра',`<div class="fruit big">${pixel(key,40)}<b>${p.title}</b> · ${money(p.cost)} за кг</div>
       <input type="hidden" name="sku" value="${key}">
-      ${field('qty','Размер партии, шт.',Math.min(10,Math.max(1,Math.floor(s.cash/p.cost))),1,200)}
-      <div class="summary" id="purchase" aria-live="polite"></div>`,'buy','Закупить')
+      ${field('qty','Размер партии, кг',Math.min(10,Math.max(1,Math.floor(s.cash/p.cost))),1,200)}
+      <div class="summary" id="purchase" aria-live="polite"></div>`,'buy','Заказать')
     const input=modal.querySelector('[name=qty]')
     const submit=modal.querySelector('[type=submit]')
     input.oninput=()=>{
@@ -494,8 +504,8 @@ function show(name,key){
         return
       }
       const n=Number(input.value), total=n*p.cost
-      $('#purchase').innerHTML=pair('Товар на складе',p.qty+' → '+(p.qty+n)+' шт.')+pair('Сумма заказа',money(total))+
-        pair('Касса после закупки',total>s.cash?`<span class="negative">Не хватает ${money(total-s.cash)}</span>`:money(s.cash-total))
+      $('#purchase').innerHTML=pair('Сейчас на складе',p.qty+' кг')+pair('Приедет завтра утром',(p.coming+n)+' кг')+pair('Сумма заказа',money(total))+
+        pair('Касса после заказа',total>s.cash?`<span class="negative">Не хватает ${money(total-s.cash)}</span>`:money(s.cash-total))
       submit.disabled=total>s.cash
     }
     input.oninput()
@@ -503,61 +513,67 @@ function show(name,key){
   }else if(name==='auto'){
     const other=state.stores.find(x=>x.id!==sid)
     const same=other&&(!s.auto||other.auto&&other.low===s.low&&other.target===s.target)
-    box('Автозаказ',`<p>«${s.name}»: сейчас <b>${s.auto?'включён':'выключен'}</b>. Когда остаток опускается до порога, магазин сам заказывает товар до цели.</p>
-      <div class="fields">${field('low','Порог, шт.',s.low,0,199)}${field('target','Пополнить до, шт.',s.target,1,200)}</div>
+    box('Автозаказ',`<p>«${s.name}»: сейчас <b>${s.auto?'включён':'выключен'}</b>. Вечером магазин проверяет остатки и заказывает до цели всё, что опустилось до порога. Утром товар на полках.</p>
+      <div class="fields">${field('low','Порог, кг',s.low,0,199)}${field('target','Пополнить до, кг',s.target,1,200)}</div>
       ${other?`<label class="checkbox"><input type="checkbox" name="everywhere" ${same?'checked':''}> Такое же правило в точке «${other.name}»</label>`:''}
       <div class="summary"><div id="planTotal" role="status"></div><div id="plan"></div></div>
       ${s.auto?btn('autoOff','Выключить автозаказ','wide'):''}
-      <details><summary>Когда проверяем остатки</summary><p>После каждой продажи, при открытии дня, при расширении ассортимента и сразу после сохранения правила. Если спрос растёт, прогноз поднимает порог и цель. Партию, на которую не хватает денег, пропускаем целиком и пишем отказ в журнал.</p></details>`,
+      <details><summary>Когда проверяем остатки</summary><p>Каждый вечер после аренды и налога, при расширении ассортимента и сразу после сохранения правила. Товар в пути считаем вместе с остатком. Днём оставляем в кассе деньги на вечерние платежи. Если спрос растёт, прогноз поднимает порог и цель. Партию, на которую не хватает денег, пропускаем целиком и пишем отказ в журнал.</p></details>`,
       'auto',s.auto?'Сохранить правило':'Включить автозаказ')
     modal.querySelector('form').oninput=previewAuto
     previewAuto()
   }else if(name==='wallet'){
     const total=state.stores.reduce((a,b)=>a+b.wallet,0)
     box('Личный кошелёк',`<div class="amount">${money(total)}</div>
-      <p>Здесь деньги, которые вы забрали из бизнеса. Вывод доступен в пределах кассы и накопленной прибыли за вычетом прошлых выводов.</p>
+      <p>Здесь деньги, которые вы забрали из бизнеса. Вывести можно накопленную прибыль за вычетом прошлых выводов. Деньги на сегодняшние аренду и налог остаются в кассе.</p>
       <div class="summary">${pair('Касса «'+s.name+'»',money(s.cash))}${pair('Прибыль за всё время',money(s.earned))}
-      ${pair('Уже выведено из этой точки',money(s.wallet))}${pair('Доступно сейчас',money(s.available))}</div>
-      ${s.available?field('amount','Забрать из кассы, ₽',Math.min(100,s.available),1,s.available):'<p>Пока выводить нечего. Обслужите покупателей, чтобы получить прибыль.</p>'}`,
+      ${pair('Уже выведено из этой точки',money(s.wallet))}${pair('Вечером уйдёт на аренду и налог',money(s.due.total))}${pair('Доступно сейчас',money(s.available))}</div>
+      ${s.available?field('amount','Забрать из кассы, ₽',Math.min(500,s.available),1,s.available):'<p>Пока выводить нечего. Обслужите покупателей, чтобы получить прибыль.</p>'}`,
       'withdraw',s.available?'Забрать себе':'')
   }else if(name==='grow'&&g){
     const can=s.served>=g.goal&&s.cash>=g.fee+g.capital
-    box(g.title,`<p>${state.level===1?'В продаже появятся клубника и лимоны. С завтрашнего дня придут 24 покупателя вместо 12. Новые полки нужно заполнить.':'Откроется вторая точка «У реки» со своим складом, кассой и очередью. Правила у точек отдельные.'}</p>
+    box(g.title,`<p>${state.level===1?'В продаже появятся клубника и лимоны. С завтрашнего дня придут 24 покупателя вместо 12. Закажите новый товар сегодня, чтобы утром он был на полках.':'Откроется вторая точка «У реки» со своим складом, кассой и очередью. Сегодня она закупится, а торговать начнёт завтра утром.'}</p>
       <div class="summary">${pair('Обслужено',s.served+' из '+g.goal)}${pair('Плата за расширение',money(g.fee))}
       ${g.capital?pair('Перевод в новую кассу',money(g.capital)):''}
-      ${pair('Денег в кассе',money(s.cash))}</div>
+      ${pair('Денег в кассе',money(s.cash))}
+      ${pair(state.level===1?'Аренда в день':'Аренда второй точки в день',state.level===1?money(state.rent)+' → '+money(state.next_rent):money(state.next_rent))}</div>
       ${can?'':'<p>Для открытия выполните цель по покупателям и накопите нужную сумму.</p>'}`,'grow',can?'Открыть за '+money(g.fee+g.capital):'')
   }else if(name==='branch'){
-    box('Вторая точка открыта',`<p>У магазина «У реки» уже есть первая партия товара. Оба магазина работают в один день, но склад, касса и очередь у каждого свои.</p>
+    box('Вторая точка открыта',`<p>Магазин «У реки» заказал первую партию товара и откроется завтра утром. Дни у точек общие, но склад, касса, аренда и очередь у каждой свои.</p>
       ${s.auto?`<p>Автозаказ там пока выключен.</p>${btn('branchAuto','Открыть и включить автозаказ','green wide')}${btn('switch','Открыть без автозаказа','wide')}`:btn('switch','Открыть «У реки»','green wide')}`)
+  }else if(name==='invest'){
+    box('Внести свои деньги',`<p>Точке не хватило денег на аренду и налог. Внесите свои: сначала погасится долг, остаток поступит в кассу. Это вложение, а не прибыль.</p>
+      <div class="summary">${pair('Долг',money(s.debt))}${pair('Касса',money(s.cash))}</div>
+      ${field('amount','Сумма, ₽',Math.min(50000,s.debt+5000),1,50000)}`,'invest','Внести')
   }else if(name==='transfer'){
     const other=state.stores.find(x=>x.id!==sid)
     box('Перевод между кассами',`<p>Деньги остаются в бизнесе: это не доход, не расход и не вывод в кошелёк.</p>
       <div class="summary">${pair('Из кассы «'+s.name+'»',money(s.cash))}${pair('В кассу «'+other.name+'»',money(other.cash))}</div>
-      ${s.cash?field('amount','Сколько перевести, ₽',Math.min(500,s.cash),1,s.cash):'<p>В этой кассе нет денег.</p>'}`,'transfer',s.cash?`Перевести в «${other.name}»`:'')
+      ${s.cash?field('amount','Сколько перевести, ₽',Math.min(1000,s.cash),1,s.cash):'<p>В этой кассе нет денег.</p>'}`,'transfer',s.cash?`Перевести в «${other.name}»`:'')
   }else if(name==='simulate'||name==='tomorrow'){
     const many=name==='simulate'
-    box(many?'Симуляция продаж':'Завершить день',`<p>Продавцы обслужат оставшуюся очередь во всех точках. Если товара мало, заказ пропустят целиком. После закрытия обновится прогноз спроса.</p>
+    box(many?'Симуляция продаж':'Завершить день',`<p>Продавцы обслужат оставшуюся очередь во всех точках. Если товара мало, заказ пропустят целиком. Вечером спишутся аренда и налог ${state.tax_rate}% с выручки, обновится прогноз и сработает автозаказ. Утром приедет всё заказанное.</p>
       ${many?field('days','Сколько дней пройти (1–60)',7,1,60):'<input type="hidden" name="days" value="1">'}
       <div class="summary">${pair('Сейчас','День '+state.day)}${state.stores.map(x=>pair('Автозаказ «'+x.name+'»',x.auto?'Включён':'<span class="negative">Выключен</span>')).join('')}</div>
       ${!s.auto?`<p>Без пополнения полки могут опустеть. ${btn('auto','Настроить автозаказ','link')}</p>`:''}`,
       'advance',many?'Запустить симуляцию':'Перейти к дню '+(state.day+1))
   }else if(name==='reset'){
-    box('Сбросить прогноз?',`<p>Оценка по каждому товару магазина «${s.name}» вернётся к ${state.initial} шт. в день. Правило автозаказа и все операции сохранятся. Запросы текущего дня будут учтены при закрытии.</p>`,'adaptation/reset','Сбросить прогноз')
+    box('Сбросить прогноз?',`<p>Оценка по каждому товару магазина «${s.name}» вернётся к ${state.initial} кг в день. Правило автозаказа и все операции сохранятся. Запросы текущего дня будут учтены при закрытии.</p>`,'adaptation/reset','Сбросить прогноз')
   }else if(name==='help'){
     box('Как играть',`<ol>
       <li><b>Продайте первую партию.</b> Покупатель берёт весь заказ сразу. Пропуск не меняет кассу.</li>
-      <li><b>Пополните склад.</b> На вкладке «Закупки» можно заказать всё сразу или включить автозаказ.</li>
+      <li><b>Закажите товар на завтра.</b> Поставщик едет до утра, поэтому запас нужен минимум на день вперёд. На вкладке «Закупки» можно заказать всё сразу или включить автозаказ.</li>
+      <li><b>Оставьте деньги на вечер.</b> После закрытия списываются аренда и налог. Если денег мало, остаток станет долгом: с ним нельзя расширяться.</li>
       <li><b>Завершите день.</b> Оставшуюся очередь обслужат продавцы. Для быстрой игры запустите симуляцию.</li>
       <li><b>Откройте магазин и филиал.</b> Для этого нужны продажи и деньги в кассе. Вывод в кошелёк уменьшает доступные средства.</li>
       <li><b>Смотрите отчёты.</b> Там видно, на чём вы зарабатываете и каких продаж лишились. Каждая операция есть в журнале. Игра сохраняется автоматически.</li></ol>${btn('close','Понятно','green wide')}`)
   }
 }
 function planLine(p){
-  const rule=`Есть ${p.qty}, порог ${p.low} → цель ${p.target}`
+  const rule=`Есть ${p.qty}${p.coming?` и ${p.coming} в пути`:''}, порог ${p.low} → цель ${p.target}`
   const [note,result]={
-    buy:[`${rule}. Купим ${p.units} шт.`,money(p.total)],
-    blocked:[`${rule}. Пропустим ${p.units} шт. за ${money(p.total)}`,`<span class="negative">Не хватит ${money(p.missing)}</span>`],
+    buy:[`${rule}. Закажем ${p.units} кг`,money(p.total)],
+    blocked:[`${rule}. Пропустим ${p.units} кг за ${money(p.total)}`,`<span class="negative">Не хватит ${money(p.missing)}</span>`],
     enough:[rule,'<span class="muted">Хватает</span>'],
   }[p.status]
   return `<div class="pair" data-plan="${p.sku}"><span>${p.title}<small>${note}</small></span><strong>${result}</strong></div>`
@@ -594,6 +610,7 @@ function previewAuto(){
       total.innerHTML=(plan.total?pair('Закажем сразу',money(plan.total))+
         pair('Касса',money(plan.cash)+' → '+money(plan.cash_after)):
         pair('Сейчас заказывать нечего','Касса '+money(plan.cash)))+
+        (plan.reserve&&plan.lines.some(p=>p.units)?pair('Оставляем на аренду и налог',money(plan.reserve)):'')+
         (skipped?pair('Не хватит денег на партии',`<span class="negative">${skipped} из ${plan.lines.length} товаров</span>`):'')+
         plan.others.map(x=>pair('«'+x.name+'»: '+(x.total?'закажем сразу':'заказывать нечего'),x.total?money(x.total):'Касса '+money(x.cash_after))+
           (x.blocked?pair('«'+x.name+'»: не хватит денег',`<span class="negative">товаров: ${x.blocked}</span>`):'')).join('')
@@ -609,13 +626,13 @@ function balance(a){
   const d=a.totals, same=a.assets_plus_draws===a.funding_plus_profit
   const sum=(label,value)=>`<hr>${pair(label,`<span class="${same?'':'negative'}">${money(value)}</span>`)}`
   return `<b>Где сейчас деньги</b><div class="summary" id="assets">${pair('Касса',money(a.store.cash))}
-    ${pair('Товар на складе по закупке',money(a.inventory_cost))}${pair('Выведено в кошелёк',money(a.store.wallet))}
+    ${pair('Товар на складе по закупке',money(a.inventory_cost))}${pair('Оплаченный товар в пути',money(a.coming_cost))}${pair('Выведено в кошелёк',money(a.store.wallet))}
     ${sum('Всего',a.assets_plus_draws)}</div>
     <b>Откуда они взялись</b><div class="summary" id="sources">${pair('Капитал и переводы',money(d.funding))}
-    ${pair('Прибыль',money(a.store.earned))}${sum(same?'Всего, столько же':'Всего, не совпадает',a.funding_plus_profit)}</div>
+    ${pair('Прибыль',money(a.store.earned))}${a.store.debt?pair('Долг по аренде и налогу',money(a.store.debt)):''}${sum(same?'Всего, столько же':'Всего, не совпадает',a.funding_plus_profit)}</div>
     <p id="profitNote">${profitFormula(d)}. Поэтому касса не равна прибыли: часть денег лежит в товаре, а капитал и переводы не заработаны.</p>`
 }
-const profitFormula=d=>`Прибыль: ${money(d.revenue)} выручки − ${money(d.cost_of_sales)} себестоимости проданного − ${money(d.fees)} за расширение = <b>${money(d.profit)}</b>`
+const profitFormula=d=>`Прибыль: ${money(d.revenue)} выручки − ${money(d.cost_of_sales)} себестоимости проданного − ${money(d.rent)} аренды − ${money(d.tax)} налога − ${money(d.fees)} за расширение = <b>${money(d.profit)}</b>`
 async function reconcile(){
   box('Сверка по журналу','<p>Проверяем операции…</p>')
   const token=boxToken
@@ -638,10 +655,10 @@ async function reconcile(){
       ${a.errors.length?`<div class="alert negative" role="alert">${a.errors.map(esc).join('<br>')}</div>`:''}
       <b>Движение кассы</b>
       <div class="summary">${pair('Капитал и переводы',signed(d.funding))}${pair('Выручка',signed(d.revenue))}
-      ${pair('Поставки и расширение',signed(-d.purchases-d.fees))}${pair('Выведено',signed(-d.withdrawals))}
+      ${pair('Оплата товара',signed(-d.purchases))}${pair('Аренда и налог',signed(-d.dues))}${pair('Расширение',signed(-d.fees))}${pair('Выведено',signed(-d.withdrawals))}
       <hr>${pair('По журналу / касса',money(d.net)+' / '+money(a.store.cash))}</div>
       ${balance(a)}
-      <details ${a.ok?'':'open'}><summary>Остатки: по журналу / в наличии</summary><div class="summary">${a.stock.map(p=>pair(p.title,p.expected+' / '+p.actual+' шт.')).join('')}</div></details>
+      <details ${a.ok?'':'open'}><summary>Остатки: по журналу / в наличии</summary><div class="summary">${a.stock.map(p=>pair(p.title,p.expected+' / '+p.actual+' кг')).join('')}</div></details>
       ${btn('close','Готово','wide green')}`)
     modal.scrollTop=0
   }catch(e){

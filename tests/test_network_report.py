@@ -29,7 +29,7 @@ class NetworkReport(unittest.TestCase):
     def play(self, *, branch):
         self.act("sell")
         self.act("buy", sku="apple", qty=10)
-        self.act("auto", enabled=True, low=3, target=10)
+        self.act("auto", enabled=True, low=2, target=5)
         self.act("advance", days=1)
         self.act("grow")
         self.act("advance", days=7)
@@ -46,9 +46,11 @@ class NetworkReport(unittest.TestCase):
         self.play(branch=False)
         r = self.report(store=1)
         t = r["totals"]
-        self.assertEqual((t["revenue"], t["cost_of_sales"], t["fees"], t["profit"]), (20529, 11006, 650, 8873))
-        self.assertEqual((t["opening"], t["capital"], t["purchases"], t["closing"]), (0, 4000, 12938, 10941))
-        self.assertEqual(r["inventory_cost"], 1932)
+        self.assertEqual((t["revenue"], t["cost_of_sales"], t["rent"], t["tax"], t["fees"], t["profit"]),
+                         (67410, 40720, 14800, 4045, 3000, 4845))
+        self.assertEqual((t["opening"], t["capital"], t["purchases"], t["dues"], t["closing"]),
+                         (0, 25000, 52080, 18845, 18485))
+        self.assertEqual(r["inventory_cost"], 11360)
 
     def test_every_breakdown_adds_up(self):
         self.play(branch=True)
@@ -59,9 +61,12 @@ class NetworkReport(unittest.TestCase):
                 for field in ("revenue", "cost_of_sales", "receipts", "lost", "purchases"):
                     for part in ("products", "days", "stores"):
                         self.assertEqual(sum(x[field] for x in r[part]), t[field], (part, field))
-                self.assertEqual(sum(p["profit"] for p in r["products"]) - t["fees"], t["profit"])
+                for field in ("rent", "tax", "dues", "fees", "profit"):
+                    for part in ("days", "stores"):
+                        self.assertEqual(sum(x[field] for x in r[part]), t[field], (part, field))
+                self.assertEqual(sum(p["profit"] for p in r["products"]) - t["fees"] - t["rent"] - t["tax"], t["profit"])
                 self.assertEqual(t["opening"] + t["capital"] + t["transfers"] + t["revenue"] - t["purchases"]
-                                 - t["fees"] - t["withdrawals"], t["closing"])
+                                 - t["dues"] - t["fees"] - t["withdrawals"], t["closing"])
         whole = self.report()
         self.assertEqual(whole["totals"]["transfers"], 0)
         self.assertEqual(whole["totals"]["closing"], sum(s["cash"] for s in self.state()["stores"]))
@@ -90,8 +95,10 @@ class NetworkReport(unittest.TestCase):
             self.act("order", status=422, lines=lines)
         self.assertEqual(self.state(), old)
         result = self.act("order", lines={"grape": 5, "orange": 10})
-        self.assertEqual(result["delivery"], {"1": ["orange", "grape"]})
-        self.assertEqual(result["state"]["store"]["cash"], 2924 - 240 - 180)
+        self.assertEqual(result["delivery"], {})
+        self.assertEqual([p["coming"] for p in result["state"]["stock"]], [10, 0, 0, 5])
+        self.assertEqual(result["state"]["store"]["cash"], 19660 - 1500 - 950)
+        self.assertEqual(self.act("advance", days=1)["delivery"], {"1": ["orange", "grape"]})
         self.audits()
 
     def test_rule_for_whole_network(self):
@@ -135,7 +142,8 @@ class NetworkReport(unittest.TestCase):
                 if page == data["pages"]:
                     return rows
                 page += 1
-        self.assertEqual(kinds("supply"), {"buy", "auto"})
+        self.assertEqual(kinds("supply"), {"buy", "auto", "delivery"})
+        self.assertEqual(kinds("dues"), {"rent", "tax"})
         self.assertEqual(kinds("money"), {"seed", "grow"})
         self.assertEqual(self.api.get("/api/ledger?kind=other").status_code, 422)
 

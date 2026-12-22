@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from game import Game, RuleError, initialize, transaction
+from game import Game, RuleError, initialize, rub, transaction
 from reports import audit, overview, report, snapshot
 
 ROOT = Path(__file__).resolve().parent
@@ -56,19 +56,23 @@ class Money(Action):
     amount: int = Field(ge=1, le=10**9)
 
 
+class Capital(Action):
+    amount: int = Field(ge=1, le=50000)
+
+
 def automation_note(game, before):
     """Что сделал автозаказ после этой команды: коротко — списком, много — числом."""
     note = ""
-    for kind, label in (("auto", "Автозаказ привёз"), ("blocked", "На автозаказ не хватило денег")):
-        rows = game.rows("""SELECT p.title, SUM(l.units) units, COUNT(*) n
+    for kind, label in (("auto", "Автозаказ заказал"), ("blocked", "На автозаказ не хватило денег")):
+        rows = game.rows("""SELECT p.title, SUM(l.units) units
                              FROM ledger l JOIN products p USING(sku)
                              WHERE l.id>? AND l.kind=? GROUP BY p.sku ORDER BY p.rowid""", before, kind)
         if not rows:
             continue
         if len(rows) > 3:
-            note += f" {label}: товаров {len(rows)}, поставок {sum(r['n'] for r in rows)}."
+            note += f" {label}: товаров {len(rows)}, всего {sum(r['units'] for r in rows)} кг."
         else:
-            note += f" {label}: " + ", ".join(f"{r['title'].casefold()} {r['units']} шт." for r in rows)
+            note += f" {label}: " + ", ".join(f"{r['title'].casefold()} {r['units']} кг" for r in rows) + "."
     return note
 
 
@@ -202,11 +206,11 @@ def create_app(path, domain="", password=""):
             db.execute("UPDATE game SET revision=revision+1")
             game.revision += 1
             message += automation_note(game, before)
-            # Что привезли по этой команде в каждую точку: вручную, автозаказом или при открытии.
+            # Что приехало сегодняшним утром по этой команде в каждую точку.
             delivery = {}
             for row in game.rows("""SELECT DISTINCT l.store, l.sku FROM ledger l JOIN products p USING(sku)
-                                    WHERE l.id>? AND l.kind IN ('buy','auto')
-                                    ORDER BY l.store, p.rowid""", before):
+                                    WHERE l.id>? AND l.day=? AND l.kind='delivery'
+                                    ORDER BY l.store, p.rowid""", before, game.day):
                 delivery.setdefault(row["store"], []).append(row["sku"])
             return {"message": message, "delivery": delivery, "state": snapshot(game, command.store)}
 
@@ -214,21 +218,21 @@ def create_app(path, domain="", password=""):
     def buy(body: Purchase):
         def execute(game):
             game.buy(body.store, body.sku, body.qty)
-            return f"Поставка принята. На склад добавлено {body.qty} шт."
+            return f"Заказано {body.qty} кг. Товар приедет завтра утром."
         return apply(body, execute)
 
     @api.post("/api/order")
     def order(body: Order):
         def execute(game):
             total = game.order(body.store, body.lines)
-            return f"Заказ принят: товаров {len(body.lines)}, {sum(body.lines.values())} шт. за {total} ₽."
+            return f"Заказ принят: товаров {len(body.lines)}, {sum(body.lines.values())} кг за {rub(total)}. Приедет завтра утром."
         return apply(body, execute)
 
     @api.post("/api/transfer")
     def transfer(body: Money):
         def execute(game):
             name = game.transfer(body.store, body.amount)
-            return f"{body.amount} ₽ переведены в кассу «{name}»."
+            return f"{rub(body.amount)} переведены в кассу «{name}»."
         return apply(body, execute)
 
     @api.post("/api/sell")
@@ -237,7 +241,7 @@ def create_app(path, domain="", password=""):
             old = game.store(body.store)["cash"]
             game.serve(body.store)
             net = game.store(body.store)["cash"] - old
-            return f"Чек закрыт. Изменение кассы {net:+} ₽."
+            return f"Чек закрыт. Касса +{rub(net)}."
         return apply(body, execute)
 
     @api.post("/api/skip")
@@ -270,7 +274,14 @@ def create_app(path, domain="", password=""):
     def withdraw(body: Money):
         def execute(game):
             game.withdraw(body.store, body.amount)
-            return f"В кошелёк поступило {body.amount} ₽."
+            return f"В кошелёк поступило {rub(body.amount)}."
+        return apply(body, execute)
+
+    @api.post("/api/invest")
+    def invest(body: Capital):
+        def execute(game):
+            game.invest(body.store, body.amount)
+            return f"Вы внесли {rub(body.amount)} своих денег. Долг погашается первым."
         return apply(body, execute)
 
     @api.post("/api/grow")

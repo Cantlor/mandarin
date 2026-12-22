@@ -65,38 +65,39 @@ class AutoPreview(Shop):
     def test_shared_budget_from_start(self):
         plan = self.save_and_compare(14, 100)
         self.assertEqual(self.decisions(plan), [
-            ("orange", "buy", 86, 2064, 0),
-            ("apple", "blocked", 88, 1408, 548),
-            ("pear", "blocked", 92, 2576, 1716),
-            ("grape", "blocked", 91, 3276, 2416),
+            ("orange", "buy", 88, 13200, 0),
+            ("apple", "blocked", 86, 7740, 2080),
+            ("pear", "blocked", 94, 17860, 12200),
+            ("grape", "blocked", 94, 17860, 12200),
         ])
-        self.assertEqual((plan["cash"], plan["total"], plan["cash_after"]), (2924, 2064, 860))
+        # 800 ₽ на вечернюю аренду правило не тратит: 7 740 − (6 460 − 800) = 2 080.
+        self.assertEqual((plan["cash"], plan["reserve"], plan["total"], plan["cash_after"]), (19660, 800, 13200, 6460))
 
     def test_refused_lot_does_not_stop_next_affordable_one(self):
-        # 126 × 24 = 3 024 ₽ больше кассы, но 128 × 16 = 2 048 ₽ проходит.
+        # 128 × 150 = 19 200 ₽ не оставит денег на аренду, а 126 × 90 = 11 340 ₽ проходит.
         plan = self.save_and_compare(14, 140)
         self.assertEqual(self.decisions(plan)[:2], [
-            ("orange", "blocked", 126, 3024, 100), ("apple", "buy", 128, 2048, 0)])
-        self.assertEqual(plan["cash_after"], 876)
+            ("orange", "blocked", 128, 19200, 340), ("apple", "buy", 126, 11340, 0)])
+        self.assertEqual(plan["cash_after"], 8320)
         refusal = self.api.get("/api/ledger", params={"kind": "blocked", "q": "мандарины"}).json()["rows"][0]
-        self.assertEqual(refusal["note"], "Остаток 14 ≤ 14. Цель 140 шт. Не хватило денег на партию за 3024 ₽")
+        self.assertEqual(refusal["note"], "Остаток 12, порог 14. Цель 140 кг. Не хватило денег на партию за 19\u00a0200\u00a0₽")
 
     def test_cash_for_exactly_one_lot(self):
-        # 2 924 − 5 × 28 = 2 784 = 116 × 24.
-        self.act("buy", sku="pear", qty=5)
-        plan = self.save_and_compare(14, 130)
-        self.assertEqual(self.decisions(plan)[0], ("orange", "buy", 116, 2784, 0))
-        self.assertEqual(plan["cash_after"], 0)
+        # 19 660 − 14 × 190 − 800 = 16 200 = 108 × 150.
+        self.act("buy", sku="pear", qty=14)
+        plan = self.save_and_compare(14, 120)
+        self.assertEqual(self.decisions(plan)[0], ("orange", "buy", 108, 16200, 0))
+        self.assertEqual(plan["cash_after"], 800)
 
     def test_threshold_is_inclusive(self):
         apple = lambda low: self.preview(low, 40)["lines"][1]
-        self.assertEqual((apple(11)["status"], apple(11)["units"]), ("enough", 0))
-        self.assertEqual((apple(12)["status"], apple(12)["units"]), ("buy", 28))
+        self.assertEqual((apple(13)["status"], apple(13)["units"]), ("enough", 0))
+        self.assertEqual((apple(14)["status"], apple(14)["units"]), ("buy", 26))
 
     def test_disabled_rule_plans_nothing(self):
         plan = self.preview(14, 100, enabled=False)
         self.assertEqual({x["status"] for x in plan["lines"]}, {"off"})
-        self.assertEqual((plan["total"], plan["cash_after"]), (0, 2924))
+        self.assertEqual((plan["total"], plan["cash_after"]), (0, 19660))
         self.assertEqual((plan["lines"][0]["low"], plan["lines"][0]["target"]), (14, 100))
 
     def test_preview_never_writes(self):
@@ -111,7 +112,7 @@ class AutoPreview(Shop):
                     dict(low="1.5", target=10)):
             result = self.api.get("/api/auto/preview", params={"store": 1, "enabled": True, **bad})
             self.assertEqual(result.status_code, 422, bad)
-        absent = self.api.get("/api/auto/preview", params=dict(store=2, enabled=True, low=3, target=10))
+        absent = self.api.get("/api/auto/preview", params=dict(store=2, enabled=True, low=2, target=5))
         self.assertEqual(absent.status_code, 422)
 
     def test_other_window_between_preview_and_save(self):
@@ -120,19 +121,19 @@ class AutoPreview(Shop):
         stale = dict(store=1, revision=plan["revision"], enabled=True, low=14, target=100)
         self.assertEqual(self.api.post("/api/auto", json=stale).status_code, 409)
         self.assertEqual(self.state()["store"]["auto"], 0)
-        # Новый расчёт видит продажу: 100 − 12 = 88 шт., касса 3 014 ₽.
+        # Новый расчёт видит продажу: 100 − 10 = 90 кг, касса 20 160 ₽.
         fresh = self.preview(14, 100)
         self.assertGreater(fresh["revision"], plan["revision"])
-        self.assertEqual((fresh["cash"], fresh["lines"][0]["units"]), (3014, 88))
+        self.assertEqual((fresh["cash"], fresh["lines"][0]["units"]), (20160, 90))
 
     def test_plan_matches_postings_after_learning_in_both_stores(self):
-        self.act("auto", enabled=True, low=3, target=10)
+        self.act("auto", enabled=True, low=2, target=5)
         self.act("advance", days=1)
         self.act("grow")
         self.act("advance", days=7)
-        # Прогноз мандаринов 13,56 поднимает 3 → 10 до 7 → 21.
-        orange = self.preview(3, 10)["lines"][0]
-        self.assertEqual((orange["low"], orange["target"]), (7, 21))
+        # Прогноз мандаринов 13,49 поднимает 2 → 5 до 14 → 21.
+        orange = self.preview(2, 5)["lines"][0]
+        self.assertEqual((orange["low"], orange["target"]), (14, 21))
         self.act("grow")
         self.save_and_compare(12, 60)
         self.save_and_compare(10, 25, store=2)
@@ -148,26 +149,27 @@ class ProfitBreakdown(Shop):
         self.act("sell")
         everything = self.totals()
         self.assertEqual((everything["purchases"], everything["cost_of_sales"], everything["profit"]),
-                         (1076, 48, 42))
+                         (5340, 300, 200))
         supplies = self.totals(kind="buy")
-        self.assertEqual((supplies["purchases"], supplies["cost_of_sales"], supplies["profit"]), (1076, 0, 0))
+        self.assertEqual((supplies["purchases"], supplies["cost_of_sales"], supplies["profit"]), (5340, 0, 0))
         nothing = self.totals(q="такого нет")
         self.assertEqual((nothing["n"], nothing["cost_of_sales"]), (0, 0))
 
     def test_expansion_and_day_nine(self):
         self.act("sell")
         self.act("buy", sku="apple", qty=10)
-        self.act("auto", enabled=True, low=3, target=10)
+        self.act("auto", enabled=True, low=2, target=5)
         self.act("advance", days=1)
         self.act("grow")
         self.act("advance", days=7)
         fee = self.totals(kind="grow")
-        self.assertEqual((fee["fees"], fee["cost_of_sales"], fee["profit"]), (650, 0, -650))
+        self.assertEqual((fee["fees"], fee["cost_of_sales"], fee["profit"]), (3000, 0, -3000))
         t = self.totals()
-        self.assertEqual((t["revenue"], t["cost_of_sales"], t["fees"], t["profit"]), (20529, 11006, 650, 8873))
+        self.assertEqual((t["revenue"], t["cost_of_sales"], t["rent"], t["tax"], t["fees"], t["profit"]),
+                         (67410, 40720, 14800, 4045, 3000, 4845))
         a = self.api.get("/api/audit").json()
-        self.assertEqual((a["store"]["cash"], a["inventory_cost"], a["totals"]["funding"]), (10941, 1932, 4000))
-        self.assertEqual((a["assets_plus_draws"], a["funding_plus_profit"]), (12873, 12873))
+        self.assertEqual((a["store"]["cash"], a["inventory_cost"], a["totals"]["funding"]), (18485, 11360, 25000))
+        self.assertEqual((a["assets_plus_draws"], a["funding_plus_profit"]), (29845, 29845))
 
 
 if __name__ == "__main__":
