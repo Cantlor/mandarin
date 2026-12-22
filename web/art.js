@@ -35,6 +35,15 @@ const sprites = {
     '..yWyyYYYYyyyy..','..yWyyYYYYyyyy..','..yYYyyyyyyYYy..','..oyyYYYYYYyyo..','...ooyyyyyyoo...','.....oooooo.....'
   ],
 }
+// Те же товары в размере ящика на прилавке.
+const small = {
+  orange: ['..gG..','.OOOO.','oYOOOO','oOOOOA','oOOOAo','.oooo.'],
+  apple: ['...bg.','.RRbR.','rWRRRR','rwRRRR','rRRRRr','.rrrr.'],
+  pear: ['..bg..','..LL..','..LL..','.YLLL.','.LLLLl','.llll.'],
+  grape: ['..bGg.','PpPpPp','HPpHPp','.PPpP.','.pHPp.','..pp..'],
+  berry: ['.gGGg.','rRGGRr','RYRRYR','RRRYRr','.RYRr.','..rr..'],
+  lemon: ['....g.','.yYYy.','yYWYYy','YWYYYY','yYYYYy','.yyyy.'],
+}
 const palette = {g:'#237444', G:'#65b63a',b:'#6c3a29',o:'#d45322',O:'#ff8822',A:'#f46a16',
   Y:'#ffdc54',y:'#e69b22',W:'#fff3ad',w:'#ffa884',R:'#f64d45',r:'#b92a32',
   P:'#9866d4',p:'#643e98',H:'#ddbcfa',l:'#719631',L:'#b5d545'}
@@ -42,8 +51,8 @@ function rect(c,x,y,w,h,fill) {
   c.fillStyle = fill
   c.fillRect(Math.round(x),Math.round(y),w,h)
 }
-function icon(c,name,x,y) {
-  sprites[name].forEach((row,i)=>[...row].forEach((k,j)=>{
+function icon(c,name,x,y,set=sprites) {
+  set[name].forEach((row,i)=>[...row].forEach((k,j)=>{
     if(palette[k]) rect(c,x+j,y+i,1,1,palette[k])
   }))
 }
@@ -112,7 +121,9 @@ function sign(c,str,x,y) {
     })
   }
 }
-function road(c,level,branch) {
+// Наполнение ящика совпадает с полосой остатка в таблице склада. Пустой ящик — только при нуле.
+export const crateFill=({qty,target})=>qty>0?Math.min(10,Math.max(1,Math.round(10*qty/target))):0
+function road(c,level,branch,stock) {
   const b=(...args)=>rect(c,...args)
   let seed=1373
   const rand=n=>{seed=(1664525*seed+1013904223)>>>0;return Math.floor(n*seed/4294967296)}
@@ -219,19 +230,19 @@ function road(c,level,branch) {
     b(lx+2,53,Math.round(piece)-4,2,white?'#eab073':shade)
     b(lx,48,Math.ceil(piece),2,white?'#ffefbb':stripe)
   }
-  function crate(cx,cy,col,light){
+  function crate(cx,cy,p){
     b(cx,cy,26,14,'#75412d');b(cx+1,cy+1,24,12,'#412e2b')
-    for(let j=0;j<5;j++){
-      b(cx+2+j*4,cy-2-rand(2),5,6,col);b(cx+3+j*4,cy-2,2,2,light)
-      b(cx+3+j*4,cy+2,5,4,col);b(cx+4+j*4,cy+2,2,2,light)
-    }
+    // Сначала дальний ряд, но заполняется он вторым: остаток лежит у переднего края.
+    const n=crateFill(p)
+    for(let j=5;j<n;j++)icon(c,p.sku,cx+5*(j-5),cy-5,small)
+    for(let j=0;j<Math.min(n,5);j++)icon(c,p.sku,cx+5*j,cy-1,small)
     b(cx,cy+6,26,3,'#e39b4b');b(cx,cy+10,26,3,'#cf783d')
     b(cx+1,cy+4,3,10,'#f5bb6c');b(cx+22,cy+4,3,10,'#f5bb6c')
   }
-  crate(x+7,72,'#ff8530','#ffe067');crate(x+w-33,72,'#df4638','#ff9b47')
-  crate(x-11,95,'#a6bb39','#f2e863');crate(x+15,98,'#df4735','#ffa36a')
-  crate(x+w-25,94,'#f97a1e','#ffda46')
-  if(shop){crate(x+27,72,'#bb466b','#fcaf98');crate(x+w-55,72,'#8157a4','#d799e1')}
+  // У каждого товара свой ящик. Порядок мест совпадает с порядком строк на складе.
+  const places=shop?[[x+7,72],[x+35,72],[x+w-61,72],[x+w-33,72],[x+5,96],[x+w-27,96]]:
+    [[x+7,72],[x+w-33,72],[x-4,96],[x+w-25,96]]
+  stock.forEach((p,i)=>crate(...places[i],p))
   b(mid-10,87,24,17,'#f2b969');b(mid-9,88,22,15,'#2d5c4a');icon(c,'orange',mid-5,89)
   for(let x=0;x<384;x+=9)if(x<53||x>328){
     crown(x,135,rand(6)+7);b(x,127+rand(7),2,2,'#ffe072')
@@ -243,7 +254,7 @@ export function street(canvas, state) {
   const background=document.createElement('canvas')
   background.width=384;background.height=136
   const stage=state.level, branch=state.store.id===2
-  road(background.getContext('2d'),stage,branch)
+  road(background.getContext('2d'),stage,branch,state.stock)
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const start=performance.now()
   function draw(){

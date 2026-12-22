@@ -1,7 +1,8 @@
-"""Четыре проверки интерфейса в настоящем браузере на временных базах."""
+"""Шесть проверок интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import socket
 import sys
 import tempfile
@@ -168,9 +169,67 @@ def stock_shortage(page, home, out):
     expect(order.locator("[data-action=sell]")).to_have_text("Продать за 180 ₽")
 
 
+# Места ящиков в сцене и основной цвет товара. Верх ящика занимает 26×11 точек.
+CRATES = {
+    1: [(110, 72, "ff8822"), (184, 72, "f64d45"), (99, 96, "b5d545"), (192, 96, "9866d4")],
+    2: [(90, 72, "ff8822"), (118, 72, "f64d45"), (176, 72, "b5d545"), (204, 72, "9866d4"),
+        (88, 96, "f64d45"), (210, 96, "ffdc54")],
+}
+
+
+def pixels(page, areas):
+    """Сколько точек заданного цвета нарисовано в каждом прямоугольнике самого Canvas."""
+    return page.evaluate("""areas => {
+        const c = document.querySelector("canvas").getContext("2d")
+        return areas.map(([x, y, w, h, color]) => {
+            const data = c.getImageData(x, y, w, h).data
+            let n = 0
+            for (let i = 0; i < data.length; i += 4)
+                n += [0, 1, 2].every(k => data[i + k] === parseInt(color.slice(2 * k, 2 * k + 2), 16))
+            return n
+        })
+    }""", areas)
+
+
+def crate_pixels(page, level):
+    return pixels(page, [(x, y - 5, 26, 11, color) for x, y, color in CRATES[level]])
+
+
+def stock_in_crates(page, home, out):
+    prepare(page, home, [])
+    canvas = page.locator("canvas")
+    expect(canvas).to_have_attribute(
+        "aria-label", "Фруктовая лавка. В ящиках: мандарины 14, яблоки 12, груши 8, виноград 9")
+    start = crate_pixels(page, 1)
+    if not all(start):
+        raise AssertionError(f"Товар есть на складе, но ящик пуст: {start}")
+    page.locator('[data-action="buy:pear"]').click()
+    page.locator('[name="qty"]').fill("7")
+    page.locator("#dialog [type=submit]").click()
+    expect(canvas).to_have_attribute("aria-label", re.compile("груши 15"))
+    bought = crate_pixels(page, 1)
+    if bought[2] <= start[2] or bought[:2] + bought[3:] != start[:2] + start[3:]:
+        raise AssertionError(f"Поставка груш должна менять только их ящик: {start} → {bought}")
+
+    prepare(page, home, [("advance", {"days": 5})])
+    stock = page.request.get(home + "/api/state").json()["stock"]
+    shown = crate_pixels(page, 1)
+    if [p["qty"] > 0 for p in stock] != [n > 0 for n in shown] or all(shown):
+        raise AssertionError(f"Пустой ящик не совпал с нулевым остатком: {stock} {shown}")
+
+
+def crates_after_growth(page, home, out):
+    prepare(page, home, NETWORK[:5])
+    stock = page.request.get(home + "/api/state").json()["stock"]
+    shown = crate_pixels(page, 2)
+    if len(stock) != 6 or [p["qty"] > 0 for p in stock] != [n > 0 for n in shown]:
+        raise AssertionError(f"Ящики магазина не совпали со складом: {stock} {shown}")
+
+
 def run_checks(browser, out=None):
     failed = []
-    for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage):
+    for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
+                  stock_in_crates, crates_after_growth):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -182,7 +241,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 4 of 4.")
+    print("Browser checks passed: 6 of 6.")
 
 
 if __name__ == "__main__":

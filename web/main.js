@@ -185,7 +185,7 @@ function render(){
     main.innerHTML=toolbar()+`<div class="layout">
       <div class="column"><section class="card counter">
         <div class="scene">
-          <canvas width="384" height="136" aria-label="Фруктовая лавка и покупатели у прилавка"></canvas>
+          <canvas width="384" height="136" role="img" aria-label="Фруктовая лавка. В ящиках: ${state.stock.map(p=>p.title.toLowerCase()+' '+p.qty).join(', ')}"></canvas>
           <div class="queue">${ic('people',16)} В очереди <b>${state.queue}</b></div>
         </div>${orderCard()}</section>
       ${inventory()}</div>
