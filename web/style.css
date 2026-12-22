@@ -145,6 +145,7 @@ td:last-child,th:last-child{padding-right:22px}
 .range input{width:76px;padding:0 4px 0 10px}
 .figures{padding:16px 22px;background:#f5f8f2;display:grid;grid-template-columns:repeat(6,1fr);border-block:1px solid var(--edge);gap:12px}
 .caption{margin:14px 22px;font-size:12px}
+.caption p+p{margin-top:3px}
 .kind{background:#f6f0e3;border-radius:7px;padding:4px 8px;font-size:12px;color:#815132}
 .k-sale{color:var(--accent);background:#e2f5e5}
 .k-auto{color:#40578a;background:#ebf0fe}
@@ -184,6 +185,9 @@ input[type=checkbox]{accent-color:var(--accent);width:19px;height:19px;min-heigh
 #plan .pair{align-items:flex-start}
 #plan .pair strong{flex:none;white-space:nowrap}
 #plan>small{margin:9px 0 5px}
+.alert{padding:11px 14px;background:#fff0e6;border-radius:12px;font-size:13px;overflow-wrap:anywhere}
+dialog>form>b{display:block;font-size:13px}
+dialog b+.summary{margin-top:7px}
 form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 12px 0 12px #fffefb}
 #modalError:not(:empty){margin-top:12px}
 #toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,12px);width:max-content;max-width:min(94vw,560px);background:#19392f;box-shadow:0 8px 28px #223a3326;color:#fff;padding:13px 18px;border-radius:12px;opacity:0;transition:.18s;pointer-events:none;z-index:2;font-weight:700;line-height:1.55}

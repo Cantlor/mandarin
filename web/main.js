@@ -4,7 +4,7 @@ import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.
 const $=sel=>document.querySelector(sel)
 const main=$('#main'), modal=$('#dialog')
 let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
-let planToken=0, planTimer
+let boxToken=0, planToken=0, planTimer, opener=()=>{}
 let query='', filter='', page=1, productSearch='', productFilter='all', from=1, to=0
 
 async function request(path,data){
@@ -22,6 +22,20 @@ function notify(text,err=false){
   el.textContent=text
   el.className=err?'show error':'show'
   toastTimer=setTimeout(()=>el.className='',4400)
+}
+// Перерисовка заменяет разметку. Возвращаем фокус на то же действие, чтобы играть с клавиатуры.
+function keepFocus(){
+  const old=document.activeElement, root=old?.closest('header,main')
+  const key=old?.id?'#'+old.id:old?.dataset?.action?`[data-action="${old.dataset.action}"]`:''
+  if(!root||!key)return ()=>{}
+  return ()=>{
+    // При событии close активным ещё может числиться поле уже закрытого окна.
+    const now=document.activeElement
+    if(now!==document.body&&(modal.open||!modal.contains(now)))return
+    const next=[key,'.order .orange'].map(k=>root.querySelector(k)).find(el=>el&&!el.disabled)
+    next?.focus({preventScroll:true})
+    if(next?.type==='search')next.setSelectionRange(next.value.length,next.value.length)
+  }
 }
 function errorMessage(e){
   return e.status?e.message:'Нет связи с сервером. Проверьте запуск и обновите страницу.'
@@ -156,6 +170,7 @@ function productRows(){
 function render(){
   viewToken++
   clearTimeout(searchTimer)
+  const refocus=keepFocus()
   header()
   if(tab==='shop'){
     main.innerHTML=toolbar()+`<div class="layout">
@@ -177,6 +192,7 @@ function render(){
   }else{
     main.innerHTML=toolbar()+forecast()
   }
+  refocus()
 }
 
 function journal(){
@@ -189,7 +205,7 @@ function journal(){
     <div id="results" aria-live="polite"></div></section>`
 }
 async function refreshJournal(){
-  const token=++viewToken, el=$('#results')
+  const token=++viewToken, el=$('#results'), refocus=keepFocus()
   const params=new URLSearchParams({store:sid,kind:filter,start:from,end:to||state.day,q:query,page})
   el.innerHTML='<p class="empty">Читаем записи…</p>'
   try{
@@ -201,7 +217,8 @@ async function refreshJournal(){
       ${metric('Записей',num(d.n))}${metric('Выручка',money(d.revenue),'positive')}
       ${metric('Расходы',money(d.purchases+d.fees),'negative')}${metric('Выведено',money(d.withdrawals))}
       ${metric('Прибыль',money(d.profit))}${metric('Изменение кассы',signed(d.net))}</div>
-      <p class="caption">Итоги по всем отобранным записям. Расходы включают поставки и расширение. Прибыль учитывает себестоимость проданного товара и плату за расширение.</p>
+      <div class="caption"><p>Итоги по всем отобранным записям.${d.n?` Расходы: ${money(d.purchases)} поставок + ${money(d.fees)} за расширение. ${profitFormula(d)}.`:''}</p>
+      <p>Поставка сразу уменьшает кассу, а в прибыль попадает только при продаже товара. Склад и баланс за всю историю точки — в «Сверить всё».</p></div>
       ${rows.length?`<div class="scroll"><table class="transactions"><thead><tr>
         <th>№</th><th>День</th><th>Операция</th><th>Товар / партия</th><th>Склад, шт.</th>
         <th>Сумма</th><th>Касса после</th><th>Детали</th></tr></thead>
@@ -214,6 +231,7 @@ async function refreshJournal(){
       <div class="pagination">${btn('prev',ic('left',16)+'Назад','mini',page===1?'disabled':'')}
       <span>${page} из ${pages}</span>${btn('next','Вперёд '+ic('arrow',16),'mini',page===pages?'disabled':'')}</div>`:
         '<p class="empty">Нет записей. Измените фильтры или диапазон дней.</p>'}`
+    refocus()
   }catch(e){
     if(token===viewToken)el.innerHTML=`<p class="empty">${esc(errorMessage(e))} ${btn('journalRetry','Повторить')}</p>`
   }
@@ -240,11 +258,12 @@ function forecast(){
     }).join('')}</div>`
 }
 function box(title,body,action='',submit=''){
+  boxToken++
   modal.innerHTML=`<div class="between"><h2 id="dialogTitle">${title}</h2>${btn('close',ic('x',21),'circle','aria-label="Закрыть"')}</div>
     <form data-route="${action}">${body}
     <div id="modalError" class="negative" role="alert"></div>
     ${submit?`<button type="submit" class="green wide">${submit}</button>`:''}</form>`
-  if(!modal.open)modal.showModal()
+  if(!modal.open){opener=keepFocus();modal.showModal()}
 }
 
 
@@ -356,19 +375,39 @@ function previewAuto(){
     }
   },150)
 }
+function balance(a){
+  const d=a.totals, same=a.assets_plus_draws===a.funding_plus_profit
+  const sum=(label,value)=>`<hr>${pair(label,`<span class="${same?'':'negative'}">${money(value)}</span>`)}`
+  return `<b>Где сейчас деньги</b><div class="summary" id="assets">${pair('Касса',money(a.store.cash))}
+    ${pair('Товар на складе по закупке',money(a.inventory_cost))}${pair('Выведено в кошелёк',money(a.store.wallet))}
+    ${sum('Всего',a.assets_plus_draws)}</div>
+    <b>Откуда они взялись</b><div class="summary" id="sources">${pair('Капитал и переводы',money(d.funding))}
+    ${pair('Прибыль',money(a.store.earned))}${sum(same?'Всего, столько же':'Всего, не совпадает',a.funding_plus_profit)}</div>
+    <p id="profitNote">${profitFormula(d)}. Поэтому касса не равна прибыли: часть денег лежит в товаре, а капитал и переводы не заработаны.</p>`
+}
+const profitFormula=d=>`Прибыль: ${money(d.revenue)} выручки − ${money(d.cost_of_sales)} себестоимости проданного − ${money(d.fees)} за расширение = <b>${money(d.profit)}</b>`
 async function reconcile(){
   box('Сверка по журналу','<p>Проверяем операции…</p>')
+  const token=boxToken
   try{
     const a=await request('audit?store='+sid)
-    if(!modal.open)return
+    // Окно могли закрыть или заменить другим, пока шла проверка.
+    if(!modal.open||token!==boxToken)return
     const d=a.totals
     box(a.ok?'Итоги сходятся':'Обнаружены расхождения',`<p>«${a.store.name}» · За все дни без фильтров · Записей ${num(d.n)}</p>
+      ${a.errors.length?`<div class="alert negative" role="alert">${a.errors.map(esc).join('<br>')}</div>`:''}
+      <b>Движение кассы</b>
       <div class="summary">${pair('Капитал и переводы',signed(d.funding))}${pair('Выручка',signed(d.revenue))}
       ${pair('Поставки и расширение',signed(-d.purchases-d.fees))}${pair('Выведено',signed(-d.withdrawals))}
       <hr>${pair('По журналу / касса',money(d.net)+' / '+money(a.store.cash))}</div>
-      <b>По журналу / в наличии</b><div class="summary">${a.stock.map(p=>pair(p.title,p.expected+' / '+p.actual+' шт.')).join('')}</div>
-      <div class="negative">${a.errors.map(esc).join('<br>')}</div>${btn('close','Готово','wide green')}`)
-  }catch(e){modal.close();notify(errorMessage(e),true)}
+      ${balance(a)}
+      <details ${a.ok?'':'open'}><summary>Остатки: по журналу / в наличии</summary><div class="summary">${a.stock.map(p=>pair(p.title,p.expected+' / '+p.actual+' шт.')).join('')}</div></details>
+      ${btn('close','Готово','wide green')}`)
+    modal.scrollTop=0
+  }catch(e){
+    if(token!==boxToken)return
+    modal.close();notify(errorMessage(e),true)
+  }
 }
 
 function resetFilters(){
@@ -403,9 +442,11 @@ document.addEventListener('click',e=>{
     case 'clear':resetFilters();render();break
     case 'next':case 'prev':page+=name==='next'?1:-1;refreshJournal();main.scrollIntoView();break
     case 'journalRetry':refreshJournal();break
+    case 'planRetry':previewAuto();break
     default:show(name,key)
   }
 })
+modal.addEventListener('close',()=>opener())
 modal.addEventListener('submit',e=>{
   e.preventDefault()
   const route=e.target.dataset.route
