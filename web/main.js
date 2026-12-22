@@ -4,6 +4,7 @@ import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.
 const $=sel=>document.querySelector(sel)
 const main=$('#main'), modal=$('#dialog')
 let state, busy=false, tab='shop', sid=1, viewToken=0, toastTimer, searchTimer
+let planToken=0, planTimer
 let query='', filter='', page=1, productSearch='', productFilter='all', from=1, to=0
 
 async function request(path,data){
@@ -147,7 +148,7 @@ function productRows(){
   })
   $('#products').innerHTML=rows.map(p=>`<tr>
     <td><div class="fruit">${pixel(p.sku,32)}<b>${p.title}</b></div></td>
-    <td><div class="quantity ${p.qty<=p.low?'warning':''}">${p.qty} шт.${progress(p.qty,p.target)}</div></td>
+    <td><div class="quantity ${p.qty<=p.low?'warning':''}">${p.qty} шт.${progress(p.qty,p.target)}</div>${state.store.auto?`<small>Автозаказ: ${p.low} → ${p.target}</small>`:''}</td>
     <td>${money(p.cost)}</td><td>${money(p.price)}</td>
     <td>${btn('buy:'+p.sku,ic('plus',15)+'Закупить','mini','aria-label="Закупить '+p.title+'"')}</td></tr>`).join('')||
     '<tr><td class="empty" colspan="5">Подходящих товаров нет</td></tr>'
@@ -265,11 +266,10 @@ function show(name,key){
     input.oninput()
     input.select()
   }else if(name==='auto'){
-    box('Автозаказ',`<p>Проверяем остатки после продажи, при открытии дня, расширении ассортимента и сохранении правила.</p>
-      <label class="checkbox"><input type="checkbox" name="enabled" ${s.auto?'checked':''}> Включить в точке «${s.name}»</label>
+    box('Автозаказ',`<label class="checkbox"><input type="checkbox" name="enabled" ${s.auto?'checked':''}> Включить в точке «${s.name}»</label>
       <div class="fields">${field('low','Порог, шт.',s.low,0,199)}${field('target','Пополнить до, шт.',s.target,1,200)}</div>
-      <div id="plan" class="summary"></div>
-      <p>Прогноз может поднять оба значения. Если остаток не выше порога, сразу закупаем до цели. Если денег на всю партию нет, пропускаем её и пишем отказ в журнал.</p>`,'auto','Сохранить правило')
+      <div class="summary"><div id="planTotal" role="status"></div><div id="plan"></div></div>
+      <p>Проверяем остатки после продажи, при открытии дня, расширении ассортимента и сохранении правила. Прогноз может поднять оба значения. Если остаток не выше порога, закупаем до цели. Партию, на которую не хватает денег, пропускаем целиком и пишем отказ в журнал.</p>`,'auto','Сохранить правило')
     modal.querySelector('form').oninput=previewAuto
     previewAuto()
   }else if(name==='wallet'){
@@ -307,13 +307,54 @@ function show(name,key){
       <li><b>Загляните в журнал.</b> Там можно сверить деньги и остатки. Игра сохраняется автоматически.</li></ol>${btn('close','Понятно','green wide')}`)
   }
 }
+function planLine(p){
+  const rule=`Есть ${p.qty}, порог ${p.low} → цель ${p.target}`
+  const [note,result]={
+    buy:[`${rule}. Купим ${p.units} шт.`,money(p.total)],
+    blocked:[`${rule}. Пропустим ${p.units} шт. за ${money(p.total)}`,`<span class="negative">Не хватит ${money(p.missing)}</span>`],
+    enough:[rule,'<span class="muted">Хватает</span>'],
+    off:[rule,'<span class="muted">Не закупаем</span>'],
+  }[p.status]
+  return `<div class="pair" data-plan="${p.sku}"><span>${p.title}<small>${note}</small></span><strong>${result}</strong></div>`
+}
+// Решение принимает сервер той же функцией, что и при сохранении. Здесь только показ.
 function previewAuto(){
-  const f=modal.querySelector('form').elements
-  const low=Number(f.low.value), target=Number(f.target.value)
-  $('#plan').innerHTML=low>=target?'Цель должна быть выше порога.':state.stock.map(p=>{
-    const a=Math.max(low,Math.ceil(p.forecast/2)),b=Math.max(target,Math.ceil(1.5*p.forecast),a+1)
-    return pair(p.title,a+' → '+b+' шт.'+(f.enabled.checked&&p.qty<=a?' · '+money((b-p.qty)*p.cost):''))
-  }).join('')
+  const token=++planToken, form=modal.querySelector('form'), f=form.elements
+  const total=$('#planTotal'), lines=$('#plan'), submit=form.querySelector('[type=submit]')
+  clearTimeout(planTimer)
+  const problem=!f.low.validity.valid?'Порог — целое число от 0 до 199.':
+    !f.target.validity.valid?'Цель — целое число от 1 до 200.':
+    Number(f.low.value)>=Number(f.target.value)?'Цель должна быть выше порога.':''
+  submit.disabled=!!problem
+  // Прежний расчёт убираем сразу. Высоту держим, чтобы кнопка не прыгала.
+  lines.style.minHeight=lines.offsetHeight+'px'
+  lines.innerHTML=''
+  total.innerHTML=problem?`<span class="negative">${problem}</span>`:'Считаем по текущим остаткам…'
+  if(problem)return
+  const params=new URLSearchParams({store:sid,enabled:f.enabled.checked,low:f.low.value,target:f.target.value})
+  const current=()=>token===planToken&&modal.open&&total.isConnected
+  planTimer=setTimeout(async()=>{
+    try{
+      const plan=await request('auto/preview?'+params)
+      if(!current())return
+      if(plan.revision!==state.revision){
+        // В другом окне уже сделан ход. Обновляем игру под формой и считаем заново.
+        await load()
+        if(current())previewAuto()
+        return
+      }
+      const skipped=plan.lines.filter(p=>p.status==='blocked').length
+      total.innerHTML=(plan.total?pair('Спишем при сохранении',money(plan.total))+
+        pair('Касса',money(plan.cash)+' → '+money(plan.cash_after)):
+        pair(plan.enabled?'Сейчас ничего не купим':'Автозаказ выключен','Касса '+money(plan.cash)))+
+        (skipped?pair('Не хватит денег на партии',`<span class="negative">${skipped} из ${plan.lines.length} товаров</span>`):'')
+      lines.style.minHeight=''
+      lines.innerHTML='<hr>'+plan.lines.map(planLine).join('')+
+        `<small>Расчёт для дня ${plan.day} по остаткам и ценам этого момента. Деньги расходуются сверху вниз. При сохранении сервер всё проверит ещё раз.</small>`
+    }catch(e){
+      if(current())total.innerHTML=`<span class="negative">Расчёт не получен. ${esc(errorMessage(e))}</span> ${btn('planRetry','Повторить','link')}`
+    }
+  },150)
 }
 async function reconcile(){
   box('Сверка по журналу','<p>Проверяем операции…</p>')

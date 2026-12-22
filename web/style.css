@@ -90,7 +90,7 @@ aside>.card{padding:21px 23px}
 .goalTitle svg{fill:#ffcc5e}
 .goal h2{margin:7px 0 14px}
 .pair{font-size:13px;line-height:1.55;margin:7px 0}
-.pair span{color:#506256}
+.pair>span{color:#506256}
 .pair strong{gap:6px;text-align:right}
 .pair svg{color:#207446}
 .meter{height:7px;background:#eaeee6;border-radius:20px;overflow:hidden}
@@ -180,6 +180,11 @@ label input[type=number]{width:100%;margin-top:6px;font-size:16px}
 input[type=checkbox]{accent-color:var(--accent);width:19px;height:19px;min-height:auto}
 .summary{padding:8px 15px;background:#f1f5ee;border-radius:13px;margin:16px 0}
 .summary:last-of-type{margin-bottom:6px}
+.summary .pair>span{min-width:0}
+#plan .pair{align-items:flex-start}
+#plan .pair strong{flex:none;white-space:nowrap}
+#plan>small{margin:9px 0 5px}
+form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 12px 0 12px #fffefb}
 #modalError:not(:empty){margin-top:12px}
 #toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,12px);width:max-content;max-width:min(94vw,560px);background:#19392f;box-shadow:0 8px 28px #223a3326;color:#fff;padding:13px 18px;border-radius:12px;opacity:0;transition:.18s;pointer-events:none;z-index:2;font-weight:700;line-height:1.55}
 #toast.show{opacity:1;transform:translate(-50%,0)}
@@ -293,6 +298,8 @@ input[type=checkbox]{accent-color:var(--accent);width:19px;height:19px;min-heigh
   .items .fruit{gap:6px;font-size:14px}
   .items .fruit img{width:26px;height:26px}
   .items .meter{display:none}
+  .items .quantity{justify-content:end}
+  .items td small{font-size:11px;margin:0}
   .items .mini{padding:0 9px;font-size:12px}
   .figures{grid-template-columns:1fr 1fr;font-size:12px;padding:14px}
   .caption{margin:12px 15px}
