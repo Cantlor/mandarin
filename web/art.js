@@ -1,4 +1,4 @@
-// Фон меняется при расширении. Поверх него рисуем очередь и птиц.
+// Фон меняется при расширении. Поверх него рисуем фургон, очередь и птиц.
 const sprites = {
   orange: [
     '.........ggg....','......b.gGGGg...','......bgGGgg....','...oooobooo.....','..oOOOYYOOOo....',
@@ -123,7 +123,48 @@ function sign(c,str,x,y) {
 }
 // Наполнение ящика совпадает с полосой остатка в таблице склада. Пустой ящик — только при нуле.
 export const crateFill=({qty,target})=>qty>0?Math.min(10,Math.max(1,Math.round(10*qty/target))):0
-function road(c,level,branch,stock) {
+function blob(c,x,y,r,col) {
+  for(let j=-r;j<=r;j+=3){
+    const w=Math.round(Math.sqrt(r*r-j*j))
+    rect(c,x-w,y+j,w*2,3,col)
+  }
+}
+
+// Фургон поставщика. На кузове то, что он привёз последним.
+const VAN=94, DRIVE=800, LOAD=350
+const vans={}
+function vanAt(store,now) {
+  const trip=vans[store]
+  if(!trip)return {x:0,cargo:['orange']}
+  const ms=now-trip.start, back=ms-DRIVE-LOAD
+  if(ms<DRIVE)return {x:-VAN*ms/DRIVE,cargo:trip.old,leaving:true,moving:true}
+  if(back<0)return {x:-VAN,cargo:trip.cargo,leaving:true,moving:true}
+  return back<DRIVE?{x:-VAN*(1-back/DRIVE),cargo:trip.cargo,moving:true}:{x:0,cargo:trip.cargo}
+}
+// Поездка хранится отдельно от сцены, поэтому перерисовка игры её не прерывает.
+export function deliver(store,cargo) {
+  const now=performance.now(), van=vanAt(store,now)
+  // Ещё не загрузился: новый товар поедет тем же рейсом. Уже возвращается: разворачиваем.
+  if(van.leaving)vans[store].cargo=[...new Set([...vans[store].cargo,...cargo])]
+  else vans[store]={old:van.cargo,cargo,start:now+DRIVE*van.x/VAN}
+}
+function drawVan(cargo) {
+  const canvas=document.createElement('canvas')
+  canvas.width=VAN;canvas.height=136
+  const c=canvas.getContext('2d'), b=(...args)=>rect(c,...args)
+  b(6,108,79,4,'#ca9469');b(7,70,50,34,'#965436');b(8,68,48,35,'#fff5d3')
+  b(8,71,47,2,'#fac07e');b(8,98,47,4,'#eb9a57');b(8,103,74,4,'#315449')
+  b(56,79,19,24,'#287565');b(58,77,14,24,'#48ab87');b(72,82,5,21,'#48ab87')
+  b(60,81,13,11,'#25465b');b(61,82,11,8,'#85d1d3');b(69,82,3,4,'#d8f2d5')
+  b(75,91,9,13,'#348a77');b(74,91,9,3,'#74c694');b(81,96,4,4,'#ffe184')
+  b(80,102,7,3,'#fff7d5');b(60,94,5,2,'#246558')
+  for(const x of [20,68]){blob(c,x,104,6,'#353c43');blob(c,x,104,3,'#879695');b(x-1,103,2,3,'#f5dfad')}
+  // Один или два товара — крупные знаки, больше — мелкие в два ряда.
+  if(cargo.length<3)cargo.forEach((sku,i)=>icon(c,sku,(cargo.length>1?18:23)+18*i,77))
+  else cargo.forEach((sku,i)=>icon(c,sku,19+12*(i%3),(cargo.length>3?77:82)+10*Math.floor(i/3),small))
+  return canvas
+}
+function road(c,front,level,branch,stock) {
   const b=(...args)=>rect(c,...args)
   let seed=1373
   const rand=n=>{seed=(1664525*seed+1013904223)>>>0;return Math.floor(n*seed/4294967296)}
@@ -149,21 +190,15 @@ function road(c,level,branch,stock) {
   }
   b(0,78,384,58,'#bfd463');b(0,89,384,46,'#eec48b');b(0,93,384,43,'#f8d59e')
   for(let i=0;i<145;i++) b(rand(384),94+rand(43),rand(8)+2,rand(2)+1,i%2?'#eebc83':'#ffe7b3')
-  function blob(x,y,r,col){
-    for(let j=-r;j<=r;j+=3){
-      const w=Math.round(Math.sqrt(r*r-j*j))
-      b(x-w,y+j,w*2,3,col)
-    }
-  }
   function crown(x,y,r){
     const greens=branch?['#225d55','#317858','#50a174','#77ba72','#a4db75']:['#24634a','#368254','#65a944','#8cc948','#b8db53']
-    blob(x,y,r,greens[0])
+    blob(c,x,y,r,greens[0])
     for(let i=0;i<15;i++){
       const dx=rand(r*2)-r,dy=rand(r*2)-r
       if(dx*dx+dy*dy>r*r)continue
       const size=Math.max(3,Math.floor(r*.53))
-      blob(x+dx,y+dy,size,greens[1])
-      blob(x+dx-1,y+dy-3,size-1,greens[2])
+      blob(c,x+dx,y+dy,size,greens[1])
+      blob(c,x+dx-1,y+dy-3,size-1,greens[2])
     }
     for(let i=0;i<28;i++){
       const dx=rand(2*r)-r,dy=rand(2*r)-r
@@ -185,15 +220,8 @@ function road(c,level,branch,stock) {
     b(x-2,50,7,8,'#fff2b0');b(x-4,47,11,3,'#2a5c52');b(x-2,45,7,2,'#2a5c52');b(x+1,42,1,4,'#2a5c52')
   }
   lamp(59);lamp(336)
-  // Грузовик поставщика
-  b(6,108,79,4,'#ca9469');b(7,70,50,34,'#965436');b(8,68,48,35,'#fff5d3')
-  b(8,71,47,2,'#fac07e');b(8,98,47,4,'#eb9a57');b(8,103,74,4,'#315449')
-  b(56,79,19,24,'#287565');b(58,77,14,24,'#48ab87');b(72,82,5,21,'#48ab87')
-  b(60,81,13,11,'#25465b');b(61,82,11,8,'#85d1d3');b(69,82,3,4,'#d8f2d5')
-  b(75,91,9,13,'#348a77');b(74,91,9,3,'#74c694');b(81,96,4,4,'#ffe184')
-  b(80,102,7,3,'#fff7d5');b(60,94,5,2,'#246558')
-  for(const x of [20,68]){blob(x,104,6,'#353c43');blob(x,104,3,'#879695');b(x-1,103,2,3,'#f5dfad')}
-  icon(c,'orange',23,77)
+  // Дальше передний план: фургон проезжает между ним и парком.
+  c=front
   // Крыша, фасад и окна
   const shop=level>1, x=shop?83:103, w=shop?154:114, mid=x+w/2
   const shade=branch?'#166562':'#ac4027', stripe=branch?'#29a086':'#f65d2e'
@@ -251,16 +279,30 @@ function road(c,level,branch,stock) {
 
 export function street(canvas, state) {
   const ctx=canvas.getContext('2d')
-  const background=document.createElement('canvas')
-  background.width=384;background.height=136
+  const [background,front]=[0,1].map(()=>Object.assign(document.createElement('canvas'),{width:384,height:136}))
   const stage=state.level, branch=state.store.id===2
-  road(background.getContext('2d'),stage,branch,state.stock)
+  road(background.getContext('2d'),front.getContext('2d'),stage,branch,state.stock)
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const start=performance.now()
+  let van, cargo
+  function drive(){
+    // Без анимации фургон сразу стоит на месте с новым знаком.
+    const at=vanAt(state.store.id,reduced?Infinity:performance.now())
+    if(cargo!==at.cargo.join())van=drawVan(at.cargo)
+    cargo=at.cargo.join()
+    ctx.save()
+    ctx.translate(Math.round(at.x),0)
+    if(at.leaving){ctx.translate(VAN,0);ctx.scale(-1,1)}
+    ctx.drawImage(van,0,0)
+    ctx.restore()
+    return at.moving
+  }
   function draw(){
     if(!canvas.isConnected)return
     const t=reduced?1600:performance.now()-start
     ctx.drawImage(background,0,0)
+    const moving=drive()
+    ctx.drawImage(front,0,0)
     const b=(...a)=>rect(ctx,...a)
     if(state.order){
       for(let j=Math.min(state.queue,4)-1;j>=0;j--){
@@ -285,7 +327,7 @@ export function street(canvas, state) {
       const x=Math.round(240+((t/290+k*12)%94)), y=14+k%2*6
       b(x,y,2,1,'#528994');b(x-2,y-1,2,1,'#528994');b(x+2,y-1,2,1,'#528994')
     }
-    if(!reduced)window.setTimeout(draw,100)
+    if(!reduced)window.setTimeout(draw,moving?33:100)
   }
   draw()
 }

@@ -242,8 +242,8 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
   .controls:not(:only-child):has(button){width:100%}
   .controls button{padding:0 12px;font-size:13px}
   .day{font-size:14px;margin-right:0}
-  .scene{display:flex;justify-content:center}
-  .scene canvas{flex:none;width:118%}
+  /* Кадр начинается у кузова фургона, чтобы знак товара не обрезался. */
+  .scene canvas{width:120%;max-width:none;margin-left:-5%}
   .price{display:none}
   .order{flex-wrap:wrap;padding:14px 16px 17px}
   .invTitle{gap:12px}
@@ -279,7 +279,6 @@ form[data-route=auto] button[type=submit]{position:sticky;bottom:0;box-shadow:0 
   .amount{font-size:29px;letter-spacing:-1px;margin:0}
   .cashFigures{grid-column:1/-1;margin-top:11px;padding-top:10px}
   .goal{grid-row:4}
-  .scene canvas{width:136%}
   .queue{padding:4px 8px;top:7px;left:7px;gap:5px;border-radius:8px;font-size:0}
   .queue svg{margin-right:-4px}
   .queue b{font-size:12px}

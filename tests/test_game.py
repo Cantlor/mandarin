@@ -252,6 +252,26 @@ class Market(unittest.TestCase):
         self.assertEqual((learned_lots, reset_lots), ([15], [7]))
         print("Day 9, same queue: 15 oranges with forecast, 7 after reset.")
 
+    def test_delivery_names_goods_brought_by_command(self):
+        def delivery(route, store=1, **fields):
+            data = {"revision": self.state()["revision"], "store": store, **fields}
+            result = self.client.post("/api/" + route, json=data)
+            self.assertEqual(result.status_code, 200, result.text[:300])
+            return result.json()["delivery"]
+        self.assertEqual(delivery("buy", sku="pear", qty=2), {"1": ["pear"]})
+        self.assertEqual(delivery("sell"), {})
+        # На 86 мандаринов денег хватает, остальные три партии отклонены и не приехали.
+        self.assertEqual(delivery("auto", enabled=True, low=14, target=100), {"1": ["orange"]})
+
+    def test_delivery_on_opening_branch(self):
+        self.auto()
+        self.act("advance", days=1)
+        self.act("grow")
+        self.act("advance", days=7)
+        result = self.client.post("/api/grow", json={"revision": self.state()["revision"], "store": 1})
+        self.assertEqual(result.json()["delivery"],
+                         {"2": ["orange", "apple", "pear", "grape", "berry", "lemon"]})
+
     def test_large_run(self):
         self.network()
         self.auto(2)

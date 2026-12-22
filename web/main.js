@@ -1,4 +1,4 @@
-import {street,pixel} from './art.js'
+import {street,pixel,deliver} from './art.js'
 import {ic,btn,num,money,signed,tint,esc,metric,pair,field,progress} from './ui.js'
 
 const $=sel=>document.querySelector(sel)
@@ -67,6 +67,7 @@ async function act(route,data={}){
     const res=await request(route,data)
     modal.close()
     state=res.state
+    for(const [store,cargo] of Object.entries(res.delivery??{}))deliver(store,cargo)
     render()
     notify(res.message)
     if(route==='grow'&&state.level===3)show('branch')

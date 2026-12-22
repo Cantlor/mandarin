@@ -1,4 +1,4 @@
-"""Шесть проверок интерфейса в настоящем браузере на временных базах."""
+"""Семь проверок интерфейса в настоящем браузере на временных базах."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -226,10 +226,47 @@ def crates_after_growth(page, home, out):
         raise AssertionError(f"Ящики магазина не совпали со складом: {stock} {shown}")
 
 
+def van_brings_goods(page, home, out):
+    """Часы страницы стоят, поэтому кадры поездки не зависят от скорости компьютера."""
+    def van():
+        body, orange, pear, apple = pixels(page, [
+            (8, 73, 80, 25, color) for color in ("fff5d3", "ff8822", "b5d545", "f64d45")])
+        return body > 500, orange > 0, pear > 0, apple > 0
+
+    def expect_van(moment, *seen):
+        if van() != seen:
+            raise AssertionError(f"{moment}: кузов, мандарин, груша, яблоко = {van()}, ждали {seen}")
+
+    def buy(sku):
+        page.locator(f'[data-action="buy:{sku}"]').click()
+        page.locator("#dialog [type=submit]").click()
+        expect(page.locator("#dialog")).not_to_be_visible()
+
+    page.emulate_media(reduced_motion="no-preference")
+    page.clock.install()
+    prepare(page, home, [])
+    page.clock.pause_at(time.time() + 60)
+    expect_van("До закупки", True, True, False, False)
+    buy("pear")
+    expect_van("Отъезжает", True, True, False, False)
+    page.clock.run_for(900)
+    expect_van("Уехал", False, False, False, False)
+    # Продажа перерисовывает игру посреди поездки. Рейс продолжается.
+    page.locator(".order [data-action=sell]").click()
+    expect(page.locator(".queue b")).to_have_text("11")
+    expect_van("Уехал, продан чек", False, False, False, False)
+    page.clock.run_for(1200)
+    expect_van("Вернулся", True, False, True, False)
+    # Без анимации знак меняется сразу.
+    page.emulate_media(reduced_motion="reduce")
+    buy("apple")
+    expect_van("Без анимации", True, False, False, True)
+
+
 def run_checks(browser, out=None):
     failed = []
     for check in (store_during_sale, audit_after_another_tab, purchase_input, stock_shortage,
-                  stock_in_crates, crates_after_growth):
+                  stock_in_crates, crates_after_growth, van_brings_goods):
         with isolated_server() as home:
             context = browser.new_context(locale="ru-RU", reduced_motion="reduce")
             try:
@@ -241,7 +278,7 @@ def run_checks(browser, out=None):
                 context.close()
     if failed:
         raise AssertionError("\n\n".join(failed))
-    print("Browser checks passed: 6 of 6.")
+    print("Browser checks passed: 7 of 7.")
 
 
 if __name__ == "__main__":

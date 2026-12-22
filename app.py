@@ -128,7 +128,13 @@ def create_app(path):
                 message += f" Автопоставок: {events['bought']}."
             if events["blocked"]:
                 message += f" Не хватило денег на {events['blocked']} автозаказ(ов)."
-            return {"message": message, "state": snapshot(game, command.store)}
+            # Что привезли по этой команде в каждую точку: вручную, автозаказом или при открытии.
+            delivery = {}
+            for row in game.rows("""SELECT DISTINCT l.store, l.sku FROM ledger l JOIN products p USING(sku)
+                                    WHERE l.id>? AND l.kind IN ('buy','auto')
+                                    ORDER BY l.store, p.rowid""", before):
+                delivery.setdefault(row["store"], []).append(row["sku"])
+            return {"message": message, "delivery": delivery, "state": snapshot(game, command.store)}
 
     @api.post("/api/buy")
     def buy(body: Purchase):
